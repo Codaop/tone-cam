@@ -1,0 +1,26 @@
+name: tonecam
+description: Minimalist offline photographic styles editor and camera powered by Flutter Impeller and GLSL shaders.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_image_compress: ^2.3.0
+  gal: ^2.3.0
+  image_picker: ^1.1.2
+  path_provider: ^2.1.4
+  shared_preferences: ^2.3.2
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/photo_style.frag

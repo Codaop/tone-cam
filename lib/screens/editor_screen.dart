@@ -1,0 +1,746 @@
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:tonecam/models/app_preferences.dart';
+import 'package:tonecam/models/export_options.dart';
+import 'package:tonecam/models/saved_recipe.dart';
+import 'package:tonecam/models/style_params.dart';
+import 'package:tonecam/services/image_export_service.dart';
+import 'package:tonecam/services/image_loader_service.dart';
+import 'package:tonecam/services/preferences_service.dart';
+import 'package:tonecam/services/shader_service.dart';
+import 'package:tonecam/theme/tonecam_theme.dart';
+import 'package:tonecam/widgets/export_sheet.dart';
+import 'package:tonecam/widgets/grain_mini_slider.dart';
+import 'package:tonecam/widgets/mood_selector.dart';
+import 'package:tonecam/widgets/palette_slider.dart';
+import 'package:tonecam/widgets/photo_shader_canvas.dart';
+import 'package:tonecam/widgets/recipe_sheet.dart';
+import 'package:tonecam/widgets/tone_color_pad.dart';
+
+class EditorScreen extends StatefulWidget {
+  const EditorScreen({
+    super.key,
+    required this.preferencesService,
+    required this.initialPreferences,
+    required this.initialSavedRecipes,
+  });
+
+  final PreferencesService preferencesService;
+  final AppPreferences initialPreferences;
+  final List<SavedRecipe> initialSavedRecipes;
+
+  @override
+  State<EditorScreen> createState() => _EditorScreenState();
+}
+
+class _EditorScreenState extends State<EditorScreen> {
+  final ImagePicker _picker = ImagePicker();
+
+  late final ValueNotifier<StyleParams> _styleNotifier;
+  final ValueNotifier<bool> _showOriginalNotifier = ValueNotifier<bool>(false);
+  late final ValueNotifier<bool> _showGridNotifier;
+
+  late AppPreferences _prefs;
+  late List<SavedRecipe> _savedRecipes;
+
+  ui.FragmentProgram? _program;
+  ui.Image? _previewImage;
+  Uint8List? _sourceBytes;
+
+  bool _isLoadingImage = false;
+  bool _isPadExpanded = false;
+  bool _showGrainSlider = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefs = widget.initialPreferences;
+    _savedRecipes = List<SavedRecipe>.from(widget.initialSavedRecipes);
+    _styleNotifier = ValueNotifier<StyleParams>(_prefs.lastStyleParams);
+    _showGridNotifier = ValueNotifier<bool>(_prefs.showGrid);
+    _initShader();
+  }
+
+  Future<void> _initShader() async {
+    try {
+      final program = await ShaderService.instance.loadProgram();
+      if (mounted) {
+        setState(() => _program = program);
+      }
+    } catch (e) {
+      if (mounted) {
+        _showMessage('Gagal memuat shader GPU: $e');
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _previewImage?.dispose();
+    _styleNotifier.dispose();
+    _showOriginalNotifier.dispose();
+    _showGridNotifier.dispose();
+    super.dispose();
+  }
+
+  Future<void> _persistPreferences() async {
+    _prefs = _prefs.copyWith(
+      lastStyleParams: _styleNotifier.value,
+      showGrid: _showGridNotifier.value,
+    );
+    await widget.preferencesService.savePreferences(_prefs);
+  }
+
+  Future<void> _pickImage() async {
+    if (_isLoadingImage) return;
+    setState(() => _isLoadingImage = true);
+
+    try {
+      final picked = await _picker.pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+
+      final bytes = await picked.readAsBytes();
+      final decoded = await ImageLoaderService.decodePreview(bytes);
+      if (!mounted) {
+        decoded.dispose();
+        return;
+      }
+
+      final previous = _previewImage;
+      setState(() {
+        _previewImage = decoded;
+        _sourceBytes = bytes;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
+    } catch (e) {
+      if (mounted) {
+        _showMessage('Gagal memuat foto: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingImage = false);
+      }
+    }
+  }
+
+  void _togglePadExpanded(bool expand) {
+    if (_isPadExpanded == expand) return;
+    HapticFeedback.lightImpact();
+    setState(() => _isPadExpanded = expand);
+  }
+
+  void _resetAll() {
+    HapticFeedback.selectionClick();
+    _styleNotifier.value = StyleParams.defaults;
+    _persistPreferences();
+  }
+
+  void _toggleGrid() {
+    HapticFeedback.selectionClick();
+    _showGridNotifier.value = !_showGridNotifier.value;
+    _persistPreferences();
+  }
+
+  void _toggleSkinGuard() {
+    HapticFeedback.selectionClick();
+    _styleNotifier.value = _styleNotifier.value.copyWith(
+      skinProtect: !_styleNotifier.value.skinProtect,
+    );
+    _persistPreferences();
+  }
+
+  void _toggleGrainSlider() {
+    HapticFeedback.selectionClick();
+    setState(() => _showGrainSlider = !_showGrainSlider);
+  }
+
+  void _stepMood(int delta) {
+    const moods = ToneMood.values;
+    final current = _styleNotifier.value.mood;
+    final nextIndex = (current.index + delta + moods.length) % moods.length;
+    HapticFeedback.lightImpact();
+    _styleNotifier.value = _styleNotifier.value.copyWith(mood: moods[nextIndex]);
+    _persistPreferences();
+  }
+
+  void _openRecipeSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: ToneCamTheme.surface,
+      builder: (context) {
+        return RecipeSheet(
+          currentParams: _styleNotifier.value,
+          savedRecipes: _savedRecipes,
+          onApplyParams: (params) {
+            _styleNotifier.value = params;
+            _persistPreferences();
+          },
+          onSaveRecipe: (recipe) {
+            _savedRecipes.insert(0, recipe);
+            widget.preferencesService.saveRecipes(_savedRecipes);
+          },
+          onDeleteRecipe: (id) {
+            _savedRecipes.removeWhere((item) => item.id == id);
+            widget.preferencesService.saveRecipes(_savedRecipes);
+          },
+        );
+      },
+    );
+  }
+
+  void _openExportSheet() {
+    final image = _previewImage;
+    final bytes = _sourceBytes;
+    if (image == null || bytes == null) {
+      _showMessage('Pilih foto dari galeri terlebih dahulu.');
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: ToneCamTheme.surface,
+      builder: (context) {
+        return ExportSheet(
+          sourceWidth: image.width,
+          sourceHeight: image.height,
+          initialOptions: ExportOptions(
+            resolutionMode: _prefs.defaultExportMode,
+          ),
+          onExport: (options) async {
+            _prefs = _prefs.copyWith(defaultExportMode: options.resolutionMode);
+            await widget.preferencesService.savePreferences(_prefs);
+            try {
+              final result = await ImageExportService.exportToGallery(
+                sourceBytes: bytes,
+                params: _styleNotifier.value,
+                options: options,
+              );
+              if (mounted) {
+                _showMessage(
+                  'Tersimpan ke Galeri (${result.width}×${result.height} px)',
+                );
+              }
+            } catch (e) {
+              if (mounted) {
+                _showMessage('Ekspor gagal: $e');
+              }
+            }
+          },
+        );
+      },
+    );
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: ToneCamTheme.background,
+      body: SafeArea(
+        child: Column(
+          children: [
+            const SizedBox(height: 8),
+            _buildTopParameterPill(),
+            const SizedBox(height: 8),
+            _buildUtilityBar(),
+            const SizedBox(height: 8),
+            Expanded(child: _buildPhotoArea()),
+            if (_showGrainSlider) ...[
+              const SizedBox(height: 8),
+              GrainMiniSlider(
+                styleNotifier: _styleNotifier,
+                onChangeEnd: _persistPreferences,
+              ),
+            ],
+            const SizedBox(height: 12),
+            _buildBottomControlDeck(),
+            const SizedBox(height: 14),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopParameterPill() {
+    return ValueListenableBuilder<StyleParams>(
+      valueListenable: _styleNotifier,
+      builder: (context, params, _) {
+        final showReset = !params.isDefault;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                decoration: BoxDecoration(
+                  color: ToneCamTheme.surface.withValues(alpha: 0.75),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.10),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ParamReadout(label: 'TONE', value: params.tone.round()),
+                    const SizedBox(width: 14),
+                    _ParamReadout(label: 'COLOR', value: params.color.round()),
+                    const SizedBox(width: 14),
+                    _ParamReadout(
+                      label: 'PALETTE',
+                      value: params.palette.round(),
+                    ),
+                    const SizedBox(width: 12),
+                    GestureDetector(
+                      onTap: showReset ? _resetAll : null,
+                      child: Icon(
+                        Icons.refresh_rounded,
+                        size: 18,
+                        color: showReset
+                            ? ToneCamTheme.accent
+                            : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildUtilityBar() {
+    return SizedBox(
+      height: 32,
+      child: ValueListenableBuilder<StyleParams>(
+        valueListenable: _styleNotifier,
+        builder: (context, params, _) {
+          return ValueListenableBuilder<bool>(
+            valueListenable: _showGridNotifier,
+            builder: (context, showGrid, _) {
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _UtilityIconButton(
+                    icon: Icons.grid_3x3_rounded,
+                    label: 'Grid',
+                    active: showGrid,
+                    onTap: _toggleGrid,
+                  ),
+                  const SizedBox(width: 12),
+                  _UtilityIconButton(
+                    icon: Icons.face_retouching_natural_rounded,
+                    label: 'Skin',
+                    active: params.skinProtect,
+                    onTap: _toggleSkinGuard,
+                  ),
+                  const SizedBox(width: 12),
+                  _UtilityIconButton(
+                    icon: Icons.grain_rounded,
+                    label: params.grain.round() > 0
+                        ? 'Grain ${params.grain.round()}'
+                        : 'Grain',
+                    active: _showGrainSlider || params.grain.round() > 0,
+                    onTap: _toggleGrainSlider,
+                  ),
+                  const SizedBox(width: 12),
+                  _UtilityIconButton(
+                    icon: Icons.tune_rounded,
+                    label: 'Recipe',
+                    active: false,
+                    onTap: _openRecipeSheet,
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPhotoArea() {
+    final image = _previewImage;
+    if (image == null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Container(
+          decoration: BoxDecoration(
+            color: ToneCamTheme.surface.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+          ),
+          child: Center(
+            child: _isLoadingImage
+                ? const CircularProgressIndicator(color: ToneCamTheme.accent)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.add_photo_alternate_outlined,
+                        size: 46,
+                        color: ToneCamTheme.textSecondary.withValues(alpha: 0.7),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Pilih foto untuk mulai mengatur warna',
+                        style: TextStyle(
+                          color: ToneCamTheme.textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        onPressed: _pickImage,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: ToneCamTheme.accent,
+                          foregroundColor: ToneCamTheme.background,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        icon: const Icon(Icons.photo_library_outlined, size: 18),
+                        label: const Text(
+                          'Pilih Foto dari Galeri',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: ToneCamTheme.surface.withValues(alpha: 0.75),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: const Text('MOOD', style: ToneCamTheme.labelStyle),
+          ),
+          const SizedBox(height: 6),
+          Expanded(
+            child: Center(
+              child: GestureDetector(
+                onTap: () {
+                  if (_isPadExpanded) {
+                    _togglePadExpanded(false);
+                  }
+                },
+                onLongPressStart: (_) => _showOriginalNotifier.value = true,
+                onLongPressEnd: (_) => _showOriginalNotifier.value = false,
+                onLongPressCancel: () => _showOriginalNotifier.value = false,
+                onHorizontalDragEnd: (details) {
+                  final velocity = details.primaryVelocity ?? 0.0;
+                  if (velocity.abs() < 120) return;
+                  _stepMood(velocity < 0 ? 1 : -1);
+                },
+                child: AspectRatio(
+                  aspectRatio: image.width / image.height,
+                  child: Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: PhotoShaderCanvas(
+                          image: image,
+                          program: _program,
+                          styleNotifier: _styleNotifier,
+                          showOriginalNotifier: _showOriginalNotifier,
+                          showGridNotifier: _showGridNotifier,
+                        ),
+                      ),
+                      ValueListenableBuilder<bool>(
+                        valueListenable: _showOriginalNotifier,
+                        builder: (context, isOriginal, _) {
+                          if (!isOriginal) return const SizedBox.shrink();
+                          return Positioned(
+                            top: 10,
+                            left: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.72),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.2),
+                                ),
+                              ),
+                              child: const Text(
+                                'ORIGINAL',
+                                style: TextStyle(
+                                  color: ToneCamTheme.textPrimary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.0,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          ValueListenableBuilder<StyleParams>(
+            valueListenable: _styleNotifier,
+            builder: (context, params, _) {
+              return MoodSelector(
+                mood: params.mood,
+                onMoodChanged: (mood) {
+                  _styleNotifier.value = _styleNotifier.value.copyWith(mood: mood);
+                  _persistPreferences();
+                },
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomControlDeck() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.bottomCenter,
+        child: _isPadExpanded
+            ? Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  _GalleryCircleButton(
+                    isLoading: _isLoadingImage,
+                    onTap: _pickImage,
+                  ),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ToneColorPad(
+                        styleNotifier: _styleNotifier,
+                        onChangeEnd: _persistPreferences,
+                        onCollapse: () => _togglePadExpanded(false),
+                      ),
+                      const SizedBox(height: 8),
+                      PaletteSlider(
+                        styleNotifier: _styleNotifier,
+                        onChangeEnd: _persistPreferences,
+                      ),
+                    ],
+                  ),
+                  _ShutterExportButton(
+                    size: 52,
+                    onTap: _openExportSheet,
+                  ),
+                ],
+              )
+            : Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  _GalleryCircleButton(
+                    isLoading: _isLoadingImage,
+                    onTap: _pickImage,
+                  ),
+                  _ShutterExportButton(
+                    size: 68,
+                    onTap: _openExportSheet,
+                  ),
+                  MiniToneColorPad(
+                    styleNotifier: _styleNotifier,
+                    onTap: () => _togglePadExpanded(true),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class _ParamReadout extends StatelessWidget {
+  const _ParamReadout({
+    required this.label,
+    required this.value,
+  });
+
+  final String label;
+  final int value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: ToneCamTheme.labelStyle),
+        const SizedBox(width: 5),
+        Text('$value', style: ToneCamTheme.tabularNumberStyle),
+      ],
+    );
+  }
+}
+
+class _UtilityIconButton extends StatelessWidget {
+  const _UtilityIconButton({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? ToneCamTheme.accent : ToneCamTheme.textSecondary;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: ToneCamTheme.surface.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active
+                ? ToneCamTheme.accent.withValues(alpha: 0.45)
+                : Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GalleryCircleButton extends StatelessWidget {
+  const _GalleryCircleButton({
+    required this.isLoading,
+    required this.onTap,
+  });
+
+  final bool isLoading;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: isLoading ? null : onTap,
+      child: Container(
+        width: 46,
+        height: 46,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: ToneCamTheme.surface.withValues(alpha: 0.8),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.16),
+          ),
+        ),
+        child: isLoading
+            ? const Padding(
+                padding: EdgeInsets.all(13),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: ToneCamTheme.accent,
+                ),
+              )
+            : const Icon(
+                Icons.photo_library_outlined,
+                size: 20,
+                color: ToneCamTheme.textPrimary,
+              ),
+      ),
+    );
+  }
+}
+
+class _ShutterExportButton extends StatelessWidget {
+  const _ShutterExportButton({
+    required this.size,
+    required this.onTap,
+  });
+
+  final double size;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final innerSize = size - 10;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.88),
+            width: 2.2,
+          ),
+        ),
+        child: Center(
+          child: Container(
+            width: innerSize,
+            height: innerSize,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.white,
+            ),
+            child: Icon(
+              Icons.arrow_downward_rounded,
+              size: size >= 64 ? 26 : 20,
+              color: ToneCamTheme.background,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

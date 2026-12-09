@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart' show Colors, Paint, FilterQuality;
+import 'package:material_ui/material_ui.dart' show Colors, Paint, FilterQuality;
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:gal/gal.dart';
 import 'package:tonecam/models/export_options.dart';

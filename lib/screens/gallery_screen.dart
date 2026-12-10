@@ -1,5 +1,6 @@
 import 'dart:io' show File;
 import 'dart:typed_data';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tonecam/models/captured_photo.dart';
@@ -10,7 +11,6 @@ import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/preferences_service.dart';
 import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
-import 'package:tonecam/widgets/recipe_sheet.dart';
 
 class GalleryScreen extends StatefulWidget {
   const GalleryScreen({
@@ -37,6 +37,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
   late List<SavedRecipe> _savedRecipes;
   late StyleParams _currentStyleParams;
 
+  bool _isSelectionMode = false;
+  final Set<String> _selectedIds = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -51,34 +54,92 @@ class _GalleryScreenState extends State<GalleryScreen> {
     });
   }
 
-  void _openRecipeSheet() {
-    showModalBottomSheet<void>(
+  void _enterSelectionMode(String photoId) {
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _isSelectionMode = true;
+      _selectedIds.add(photoId);
+    });
+  }
+
+  void _toggleSelection(String photoId) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_selectedIds.contains(photoId)) {
+        _selectedIds.remove(photoId);
+      } else {
+        _selectedIds.add(photoId);
+      }
+    });
+  }
+
+  void _exitSelectionMode() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _isSelectionMode = false;
+      _selectedIds.clear();
+    });
+  }
+
+  void _selectAllOrClear() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_selectedIds.length == _photos.length) {
+        _selectedIds.clear();
+      } else {
+        _selectedIds
+          ..clear()
+          ..addAll(_photos.map((p) => p.id));
+      }
+    });
+  }
+
+  Future<void> _confirmDeleteSelected() async {
+    if (_selectedIds.isEmpty) return;
+    final count = _selectedIds.length;
+    final confirmed = await showDialog<bool>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: ToneCamTheme.surface,
-      builder: (context) {
-        return RecipeSheet(
-          currentParams: _currentStyleParams,
-          savedRecipes: _savedRecipes,
-          onApplyParams: (params) {
-            setState(() => _currentStyleParams = params);
-            ScaffoldMessenger.of(this.context)
-              ..hideCurrentSnackBar()
-              ..showSnackBar(
-                const SnackBar(content: Text('Resep diterapkan ke kamera.')),
-              );
-          },
-          onSaveRecipe: (recipe) {
-            _savedRecipes.insert(0, recipe);
-            widget.preferencesService.saveRecipes(_savedRecipes);
-          },
-          onDeleteRecipe: (id) {
-            _savedRecipes.removeWhere((item) => item.id == id);
-            widget.preferencesService.saveRecipes(_savedRecipes);
-          },
-        );
-      },
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ToneCamTheme.surface,
+        title: Text(
+          'Hapus $count Foto?',
+          style: const TextStyle(color: ToneCamTheme.textPrimary, fontSize: 16),
+        ),
+        content: const Text(
+          'Foto yang dipilih akan dihapus dari daftar ToneCam.',
+          style: TextStyle(color: ToneCamTheme.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text(
+              'Batal',
+              style: TextStyle(color: ToneCamTheme.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Hapus',
+              style: TextStyle(color: Colors.redAccent),
+            ),
+          ),
+        ],
+      ),
     );
+
+    if (confirmed != true) return;
+
+    final idsToDelete = List<String>.from(_selectedIds);
+    for (final id in idsToDelete) {
+      await widget.captureStoreService.deleteCapturedPhoto(id);
+    }
+    if (!mounted) return;
+    setState(() {
+      _isSelectionMode = false;
+      _selectedIds.clear();
+      _photos = widget.captureStoreService.loadCapturedPhotos();
+    });
   }
 
   Future<void> _openEditorWithBytes(
@@ -127,51 +188,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
     await _openEditorWithBytes(bytes, _currentStyleParams);
   }
 
-  Future<void> _confirmDelete(CapturedPhoto photo) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ToneCamTheme.surface,
-        title: const Text(
-          'Hapus Foto?',
-          style: TextStyle(color: ToneCamTheme.textPrimary, fontSize: 16),
-        ),
-        content: const Text(
-          'Foto akan dihapus dari daftar ToneCam.',
-          style: TextStyle(color: ToneCamTheme.textSecondary, fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Batal',
-              style: TextStyle(color: ToneCamTheme.textSecondary),
-            ),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text(
-              'Hapus',
-              style: TextStyle(color: Colors.redAccent),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await widget.captureStoreService.deleteCapturedPhoto(photo.id);
-      if (mounted) {
-        _reloadPhotos();
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) {
+        if (didPop) return;
+        if (_isSelectionMode) {
+          _exitSelectionMode();
+        } else {
           Navigator.of(context).pop(_currentStyleParams);
         }
       },
@@ -180,89 +205,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         body: SafeArea(
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
-                child: Row(
-                  children: [
-                    IconButton(
-                      onPressed: () =>
-                          Navigator.of(context).pop(_currentStyleParams),
-                      icon: const Icon(
-                        Icons.arrow_back_rounded,
-                        color: ToneCamTheme.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Galeri ToneCam',
-                            style: TextStyle(
-                              color: ToneCamTheme.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '${_photos.length} foto • Album ToneCam',
-                            style: const TextStyle(
-                              color: ToneCamTheme.textSecondary,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    GestureDetector(
-                      onTap: _openRecipeSheet,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: ToneCamTheme.surface.withValues(alpha: 0.9),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: ToneCamTheme.accent.withValues(alpha: 0.65),
-                          ),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.tune_rounded,
-                              size: 16,
-                              color: ToneCamTheme.accent,
-                            ),
-                            SizedBox(width: 6),
-                            Text(
-                              'Recipe',
-                              style: TextStyle(
-                                color: ToneCamTheme.accent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: 'Buka Foto Lain dari Perangkat',
-                      onPressed: _importFromDeviceGallery,
-                      icon: const Icon(
-                        Icons.add_photo_alternate_outlined,
-                        color: ToneCamTheme.textPrimary,
-                        size: 22,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              _buildHeader(),
               Expanded(
                 child: _photos.isEmpty
                     ? Center(
@@ -311,44 +254,107 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         itemBuilder: (context, index) {
                           final photo = _photos[index];
                           final moodTag = photo.recipeCode.split('|').first;
+                          final isSelected = _selectedIds.contains(photo.id);
+
                           return GestureDetector(
-                            onTap: () => _openCapturedPhoto(photo),
-                            onLongPress: () => _confirmDelete(photo),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  Image.file(
-                                    File(photo.filePath),
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 420,
-                                  ),
-                                  Positioned(
-                                    left: 5,
-                                    bottom: 5,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
+                            onTap: () {
+                              if (_isSelectionMode) {
+                                _toggleSelection(photo.id);
+                              } else {
+                                _openCapturedPhoto(photo);
+                              }
+                            },
+                            onLongPress: () {
+                              if (!_isSelectionMode) {
+                                _enterSelectionMode(photo.id);
+                              } else {
+                                _toggleSelection(photo.id);
+                              }
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? ToneCamTheme.accent
+                                      : Colors.transparent,
+                                  width: isSelected ? 2.5 : 0.0,
+                                ),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Image.file(
+                                      File(photo.filePath),
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 420,
+                                    ),
+                                    if (isSelected)
+                                      ColoredBox(
+                                        color: ToneCamTheme.accent
+                                            .withValues(alpha: 0.18),
                                       ),
-                                      decoration: BoxDecoration(
-                                        color:
-                                            Colors.black.withValues(alpha: 0.68),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        moodTag,
-                                        style: const TextStyle(
-                                          color: ToneCamTheme.accent,
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.6,
+                                    Positioned(
+                                      left: 5,
+                                      bottom: 5,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.68),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          moodTag,
+                                          style: const TextStyle(
+                                            color: ToneCamTheme.accent,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.6,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                    if (_isSelectionMode)
+                                      Positioned(
+                                        top: 6,
+                                        right: 6,
+                                        child: Container(
+                                          width: 22,
+                                          height: 22,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: isSelected
+                                                ? ToneCamTheme.accent
+                                                : Colors.black
+                                                    .withValues(alpha: 0.55),
+                                            border: Border.all(
+                                              color: isSelected
+                                                  ? ToneCamTheme.accent
+                                                  : Colors.white
+                                                      .withValues(alpha: 0.8),
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: isSelected
+                                              ? const Icon(
+                                                  Icons.check_rounded,
+                                                  size: 14,
+                                                  color:
+                                                      ToneCamTheme.background,
+                                                )
+                                              : null,
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           );
@@ -358,6 +364,119 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    if (_isSelectionMode) {
+      final hasSelection = _selectedIds.isNotEmpty;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+        child: Row(
+          children: [
+            GestureDetector(
+              onTap: _exitSelectionMode,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                decoration: BoxDecoration(
+                  color: ToneCamTheme.surface.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
+                ),
+                child: const Text(
+                  'Batal Pilih',
+                  style: TextStyle(
+                    color: ToneCamTheme.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '${_selectedIds.length} dipilih',
+                style: const TextStyle(
+                  color: ToneCamTheme.accent,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Pilih Semua',
+              onPressed: _photos.isEmpty ? null : _selectAllOrClear,
+              icon: Icon(
+                Icons.select_all_rounded,
+                color: _selectedIds.length == _photos.length
+                    ? ToneCamTheme.accent
+                    : ToneCamTheme.textPrimary,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Hapus Terpilih',
+              onPressed: hasSelection ? _confirmDeleteSelected : null,
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                color: hasSelection
+                    ? Colors.redAccent
+                    : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+      child: Row(
+        children: [
+          IconButton(
+            onPressed: () => Navigator.of(context).pop(_currentStyleParams),
+            icon: const Icon(
+              Icons.arrow_back_rounded,
+              color: ToneCamTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Galeri ToneCam',
+                  style: TextStyle(
+                    color: ToneCamTheme.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  '${_photos.length} foto • Album ToneCam',
+                  style: const TextStyle(
+                    color: ToneCamTheme.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Buka Foto Lain dari Perangkat',
+            onPressed: _importFromDeviceGallery,
+            icon: const Icon(
+              Icons.add_photo_alternate_outlined,
+              color: ToneCamTheme.textPrimary,
+              size: 22,
+            ),
+          ),
+        ],
       ),
     );
   }

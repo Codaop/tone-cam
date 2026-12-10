@@ -119,6 +119,7 @@ class ImageExportService {
         minHeight: layout.outputHeight,
         quality: 95,
         format: CompressFormat.jpeg,
+        autoCorrectionAngle: false,
         keepExif: false,
       );
 

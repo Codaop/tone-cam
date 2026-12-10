@@ -13,6 +13,7 @@ import 'package:tonecam/services/image_loader_service.dart';
 import 'package:tonecam/services/preferences_service.dart';
 import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/services/shader_service.dart';
+import 'package:tonecam/services/social_share_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
 import 'package:tonecam/widgets/export_sheet.dart';
 import 'package:tonecam/widgets/grain_mini_slider.dart';
@@ -59,6 +60,8 @@ class _EditorScreenState extends State<EditorScreen> {
   ui.FragmentProgram? _program;
   ui.Image? _previewImage;
   Uint8List? _sourceBytes;
+  int? _sourceWidth;
+  int? _sourceHeight;
 
   bool _isLoadingImage = false;
   bool _isPadExpanded = false;
@@ -95,6 +98,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _loadBytes(Uint8List bytes) async {
     setState(() => _isLoadingImage = true);
     try {
+      final exportDims = await ImageLoaderService.readExportDimensions(bytes);
       final decoded = await ImageLoaderService.decodePreview(bytes);
       if (!mounted) {
         decoded.dispose();
@@ -104,6 +108,8 @@ class _EditorScreenState extends State<EditorScreen> {
       setState(() {
         _previewImage = decoded;
         _sourceBytes = bytes;
+        _sourceWidth = exportDims.width.round();
+        _sourceHeight = exportDims.height.round();
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
     } catch (e) {
@@ -143,6 +149,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (picked == null) return;
 
       final bytes = await picked.readAsBytes();
+      final exportDims = await ImageLoaderService.readExportDimensions(bytes);
       final decoded = await ImageLoaderService.decodePreview(bytes);
       if (!mounted) {
         decoded.dispose();
@@ -153,6 +160,8 @@ class _EditorScreenState extends State<EditorScreen> {
       setState(() {
         _previewImage = decoded;
         _sourceBytes = bytes;
+        _sourceWidth = exportDims.width.round();
+        _sourceHeight = exportDims.height.round();
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
     } catch (e) {
@@ -236,7 +245,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final image = _previewImage;
     final bytes = _sourceBytes;
     if (image == null || bytes == null) {
-      _showMessage('Pilih foto dari galeri terlebih dahulu.');
+      _showMessage('Pilih foto terlebih dahulu.');
       return;
     }
 
@@ -246,8 +255,8 @@ class _EditorScreenState extends State<EditorScreen> {
       backgroundColor: ToneCamTheme.surface,
       builder: (context) {
         return ExportSheet(
-          sourceWidth: image.width,
-          sourceHeight: image.height,
+          sourceWidth: _sourceWidth ?? image.width,
+          sourceHeight: _sourceHeight ?? image.height,
           initialOptions: ExportOptions(
             resolutionMode: _prefs.defaultExportMode,
           ),
@@ -272,6 +281,30 @@ class _EditorScreenState extends State<EditorScreen> {
             } catch (e) {
               if (mounted) {
                 _showMessage('Ekspor gagal: $e');
+              }
+            }
+          },
+          onShareSocial: (options, platform) async {
+            _prefs = _prefs.copyWith(defaultExportMode: options.resolutionMode);
+            await widget.preferencesService.savePreferences(_prefs);
+            try {
+              final rendered = await ImageExportService.renderToJpegBytes(
+                sourceBytes: bytes,
+                params: _styleNotifier.value,
+                options: options,
+              );
+              final status = await SocialShareService.shareImageBytes(
+                jpegBytes: rendered.jpegBytes,
+                platform: platform,
+              );
+              if (mounted && status == 'chooser') {
+                _showMessage(
+                  '${platform.label} belum terpasang — pilih aplikasi dari menu berbagi.',
+                );
+              }
+            } catch (e) {
+              if (mounted) {
+                _showMessage('Gagal membagikan ke ${platform.label}: $e');
               }
             }
           },
@@ -434,7 +467,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     onTap: _toggleGrainSlider,
                   ),
                   _TopIconButton(
-                    icon: Icons.tune_rounded,
+                    icon: Icons.share_rounded,
                     active: false,
                     onTap: _openRecipeSheet,
                   ),
@@ -615,10 +648,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  _GalleryCircleButton(
-                    isLoading: _isLoadingImage,
-                    onTap: _pickImage,
-                  ),
+                  const SizedBox(width: 48),
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -644,10 +674,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  _GalleryCircleButton(
-                    isLoading: _isLoadingImage,
-                    onTap: _pickImage,
-                  ),
+                  const SizedBox(width: 48),
                   _ShutterExportButton(
                     size: 70,
                     onTap: _openExportSheet,
@@ -715,47 +742,6 @@ class _TopIconButton extends StatelessWidget {
           ),
         ),
         child: Icon(icon, size: 21, color: color),
-      ),
-    );
-  }
-}
-
-class _GalleryCircleButton extends StatelessWidget {
-  const _GalleryCircleButton({
-    required this.isLoading,
-    required this.onTap,
-  });
-
-  final bool isLoading;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: isLoading ? null : onTap,
-      child: Container(
-        width: 48,
-        height: 48,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: ToneCamTheme.surface.withValues(alpha: 0.8),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.16),
-          ),
-        ),
-        child: isLoading
-            ? const Padding(
-                padding: EdgeInsets.all(13),
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: ToneCamTheme.accent,
-                ),
-              )
-            : const Icon(
-                Icons.photo_library_outlined,
-                size: 21,
-                color: ToneCamTheme.textPrimary,
-              ),
       ),
     );
   }

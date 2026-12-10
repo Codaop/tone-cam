@@ -3,6 +3,7 @@ import 'package:tonecam/models/app_preferences.dart';
 import 'package:tonecam/models/captured_photo.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/style_params.dart';
+import 'package:tonecam/services/camera_zoom_helper.dart';
 import 'package:tonecam/services/mood_color_matrix.dart';
 
 void main() {
@@ -37,28 +38,84 @@ void main() {
     });
   });
 
+  group('buildZoomStops', () {
+    test('builds ultrawide, 1x, 2x, 3x, 5x when minZoom < 0.85 and maxZoom >= 6', () {
+      final stops = buildZoomStops(
+        minZoom: 0.6,
+        maxZoom: 8.0,
+        backCameraCount: 1,
+        isFrontCamera: false,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['0.6x', '1x', '2x', '3x', '5x']);
+      expect(stops.first.zoomLevel, 0.6);
+    });
+
+    test('uses extra physical back lenses when minZoom >= 0.85', () {
+      final stops = buildZoomStops(
+        minZoom: 1.0,
+        maxZoom: 3.0,
+        backCameraCount: 3,
+        isFrontCamera: false,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['0.6x', '1x', '2x', '3x']);
+      expect(stops.first.physicalBackIndex, 1);
+      expect(stops.last.physicalBackIndex, 2);
+    });
+
+    test('keeps single-lens back camera clean without fake 0.6x or 3x', () {
+      final stops = buildZoomStops(
+        minZoom: 1.0,
+        maxZoom: 4.0,
+        backCameraCount: 1,
+        isFrontCamera: false,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['1x', '2x']);
+    });
+
+    test('returns 1x only for standard front camera', () {
+      final stops = buildZoomStops(
+        minZoom: 1.0,
+        maxZoom: 2.0,
+        backCameraCount: 2,
+        isFrontCamera: true,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['1x']);
+    });
+  });
+
   group('Camera models & preferences', () {
     test('CapturedPhoto JSON round-trip preserves fields', () {
       final photo = CapturedPhoto(
         id: '1700001',
-        filePath: '/data/user/0/com.tonecam.tonecam/app_flutter/tonecam_gallery/tonecam_1.jpg',
+        filePath:
+            '/data/user/0/com.tonecam.tonecam/app_flutter/tonecam_gallery/tonecam_1.jpg',
         capturedAt: DateTime.utc(2026, 12, 10, 22, 0),
         recipeCode: 'DRM|T-20|C45|P90|G10',
       );
       expect(CapturedPhoto.fromJson(photo.toJson()), photo);
     });
 
-    test('AppPreferences preserves camera review duration and autoApplyStyle', () {
-      for (final duration in <int>[0, 1000, 2000, 3000]) {
+    test('AppPreferences defaults review to 3s and preserves shutter timer', () {
+      const defaults = AppPreferences();
+      expect(defaults.reviewDurationMs, 3000);
+      expect(defaults.shutterTimerSeconds, 0);
+
+      for (final timerSec in <int>[0, 3, 10]) {
         final prefs = AppPreferences(
           lastStyleParams: const StyleParams(mood: ToneMood.golden, tone: 25),
-          reviewDurationMs: duration,
+          reviewDurationMs: 3000,
+          shutterTimerSeconds: timerSec,
           showGrid: true,
-          autoApplyStyleOnCapture: duration != 0,
+          autoApplyStyleOnCapture: true,
           defaultExportMode: ExportResolutionMode.fullResolution,
         );
         expect(AppPreferences.fromJson(prefs.toJson()), prefs);
       }
+
+      final invalidTimer = AppPreferences.fromJson(
+        const <String, dynamic>{'shutterTimerSeconds': 99},
+      );
+      expect(invalidTimer.shutterTimerSeconds, 0);
     });
   });
 }

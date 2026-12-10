@@ -11,6 +11,7 @@ import 'package:tonecam/models/saved_recipe.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/screens/editor_screen.dart';
 import 'package:tonecam/screens/gallery_screen.dart';
+import 'package:tonecam/services/camera_zoom_helper.dart';
 import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/image_export_service.dart';
 import 'package:tonecam/services/image_loader_service.dart';
@@ -46,16 +47,30 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver {
   late final ValueNotifier<StyleParams> _styleNotifier;
   late final ValueNotifier<bool> _showGridNotifier;
+  late final ValueNotifier<StyleParams> _reviewStyleNotifier;
 
   late AppPreferences _prefs;
   late List<SavedRecipe> _savedRecipes;
   CapturedPhoto? _latestPhoto;
 
   ui.FragmentProgram? _program;
-  List<CameraDescription> _cameras = <CameraDescription>[];
+  List<CameraDescription> _backCameras = <CameraDescription>[];
+  List<CameraDescription> _frontCameras = <CameraDescription>[];
+  bool _isFrontCamera = false;
+  int _activeBackIndex = 0;
+
   CameraController? _controller;
-  int _selectedCameraIndex = 0;
   FlashMode _flashMode = FlashMode.off;
+
+  double _primaryBackMinZoom = 1.0;
+  double _primaryBackMaxZoom = 1.0;
+  double _currentMinZoom = 1.0;
+  double _currentMaxZoom = 1.0;
+  List<ZoomStop> _zoomStops = const <ZoomStop>[
+    ZoomStop(label: '1x', zoomLevel: 1.0),
+  ];
+  String _activeZoomLabel = '1x';
+  double? _pendingZoomLevel;
 
   bool _isInitializingCamera = false;
   bool _isTakingPicture = false;
@@ -65,6 +80,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _isPadExpanded = false;
   bool _showGrainSlider = false;
 
+  // Countdown shutter timer state
+  Timer? _countdownTimer;
+  int _countdownRemaining = 0;
+
   // Focus & EV state
   Offset? _focusPointNormalized;
   bool _showFocusOverlay = false;
@@ -73,17 +92,15 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   double _currentEv = 0.0;
   Timer? _focusTimer;
 
-  // Transient status badge (mis. FLASH AUTO, REVIEW 2S)
+  // Transient status badge (mis. FLASH AUTO, TIMER 3S)
   String? _statusBadge;
   Timer? _statusBadgeTimer;
 
-  // Post-Capture Review state
+  // Post-Capture Review state (default 3s)
   Timer? _reviewTimer;
   bool _isReviewing = false;
   Uint8List? _reviewRawBytes;
   ui.Image? _reviewDecodedImage;
-  late final ValueNotifier<StyleParams> _reviewStyleNotifier;
-  bool _reviewApplyStyle = true;
 
   @override
   void initState() {
@@ -106,6 +123,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _reviewTimer?.cancel();
+    _countdownTimer?.cancel();
     _focusTimer?.cancel();
     _statusBadgeTimer?.cancel();
     _reviewDecodedImage?.dispose();
@@ -120,6 +138,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
+      _cancelCountdown();
       _disposeController();
     } else if (state == AppLifecycleState.resumed) {
       if (_controller == null && !_isInitializingCamera) {
@@ -148,6 +167,30 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     await old?.dispose();
   }
 
+  Future<CameraController> _createInitializedController(
+    CameraDescription description,
+  ) async {
+    for (final preset in <ResolutionPreset>[
+      ResolutionPreset.max,
+      ResolutionPreset.veryHigh,
+    ]) {
+      final candidate = CameraController(
+        description,
+        preset,
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.jpeg,
+      );
+      try {
+        await candidate.initialize();
+        return candidate;
+      } catch (_) {
+        await candidate.dispose();
+        if (preset == ResolutionPreset.veryHigh) rethrow;
+      }
+    }
+    throw StateError('Gagal menginisialisasi kamera.');
+  }
+
   Future<void> _initCameraSession() async {
     if (_isInitializingCamera) return;
     setState(() {
@@ -156,29 +199,38 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     });
 
     try {
-      if (_cameras.isEmpty) {
-        _cameras = await availableCameras();
-        if (_cameras.isEmpty) {
+      if (_backCameras.isEmpty && _frontCameras.isEmpty) {
+        final cameras = await availableCameras();
+        _backCameras = cameras
+            .where((c) => c.lensDirection == CameraLensDirection.back)
+            .toList();
+        _frontCameras = cameras
+            .where((c) => c.lensDirection == CameraLensDirection.front)
+            .toList();
+
+        if (_backCameras.isEmpty && _frontCameras.isEmpty) {
           if (mounted) {
             setState(() => _cameraError = 'Kamera tidak ditemukan pada perangkat.');
           }
           return;
         }
-        final backIndex = _cameras.indexWhere(
-          (c) => c.lensDirection == CameraLensDirection.back,
-        );
-        _selectedCameraIndex = backIndex >= 0 ? backIndex : 0;
+        if (_backCameras.isEmpty) {
+          _isFrontCamera = true;
+        }
       }
 
-      final description = _cameras[_selectedCameraIndex];
-      final nextController = CameraController(
-        description,
-        ResolutionPreset.high,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.jpeg,
-      );
+      final CameraDescription description;
+      if (_isFrontCamera && _frontCameras.isNotEmpty) {
+        description = _frontCameras.first;
+      } else {
+        if (_activeBackIndex >= _backCameras.length) {
+          _activeBackIndex = 0;
+        }
+        description = _backCameras[_activeBackIndex];
+      }
 
-      await nextController.initialize();
+      final nextController = await _createInitializedController(description);
+
       try {
         await nextController.setFlashMode(_flashMode);
       } catch (_) {
@@ -192,6 +244,35 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         maxEv = await nextController.getMaxExposureOffset();
       } catch (_) {}
 
+      var minZoom = 1.0;
+      var maxZoom = 1.0;
+      try {
+        minZoom = await nextController.getMinZoomLevel();
+        maxZoom = await nextController.getMaxZoomLevel();
+      } catch (_) {}
+
+      if (!_isFrontCamera && _activeBackIndex == 0) {
+        _primaryBackMinZoom = minZoom;
+        _primaryBackMaxZoom = maxZoom;
+      }
+
+      final stops = buildZoomStops(
+        minZoom: _isFrontCamera ? minZoom : _primaryBackMinZoom,
+        maxZoom: _isFrontCamera ? maxZoom : _primaryBackMaxZoom,
+        backCameraCount: _backCameras.length,
+        isFrontCamera: _isFrontCamera,
+      );
+
+      final pendingZoom = _pendingZoomLevel;
+      _pendingZoomLevel = null;
+      if (pendingZoom != null) {
+        try {
+          await nextController.setZoomLevel(
+            pendingZoom.clamp(minZoom, maxZoom),
+          );
+        } catch (_) {}
+      }
+
       if (!mounted) {
         await nextController.dispose();
         return;
@@ -203,6 +284,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         _minEv = minEv;
         _maxEv = maxEv;
         _currentEv = 0.0;
+        _currentMinZoom = minZoom;
+        _currentMaxZoom = maxZoom;
+        _zoomStops = stops;
+        if (!stops.any((s) => s.label == _activeZoomLabel)) {
+          _activeZoomLabel = '1x';
+        }
         _cameraError = null;
       });
       await old?.dispose();
@@ -241,13 +328,51 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     });
   }
 
+  /// Flip kamera hanya menukar kamera belakang aktif <-> kamera depan.
   Future<void> _flipCamera() async {
-    if (_cameras.length < 2 || _isInitializingCamera || _isReviewing) return;
+    if (_backCameras.isEmpty ||
+        _frontCameras.isEmpty ||
+        _isInitializingCamera ||
+        _isReviewing) {
+      return;
+    }
+    _cancelCountdown();
     HapticFeedback.lightImpact();
-    _selectedCameraIndex = (_selectedCameraIndex + 1) % _cameras.length;
-    setState(() => _showFocusOverlay = false);
+    setState(() {
+      _isFrontCamera = !_isFrontCamera;
+      _activeZoomLabel = '1x';
+      _showFocusOverlay = false;
+    });
     await _disposeController();
     await _initCameraSession();
+  }
+
+  Future<void> _selectZoomStop(ZoomStop stop) async {
+    if (_isInitializingCamera || _isReviewing) return;
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+
+    HapticFeedback.selectionClick();
+    final targetBackIndex = stop.physicalBackIndex ?? 0;
+
+    if (!_isFrontCamera && targetBackIndex != _activeBackIndex) {
+      setState(() {
+        _activeBackIndex = targetBackIndex;
+        _activeZoomLabel = stop.label;
+        _pendingZoomLevel = stop.zoomLevel;
+        _showFocusOverlay = false;
+      });
+      await _disposeController();
+      await _initCameraSession();
+      return;
+    }
+
+    try {
+      await controller.setZoomLevel(
+        stop.zoomLevel.clamp(_currentMinZoom, _currentMaxZoom),
+      );
+      setState(() => _activeZoomLabel = stop.label);
+    } catch (_) {}
   }
 
   Future<void> _cycleFlashMode() async {
@@ -255,6 +380,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final nextMode = switch (_flashMode) {
       FlashMode.off => FlashMode.auto,
       FlashMode.auto => FlashMode.always,
+      FlashMode.always => FlashMode.torch,
       _ => FlashMode.off,
     };
     final controller = _controller;
@@ -270,7 +396,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final label = switch (nextMode) {
       FlashMode.off => 'FLASH OFF',
       FlashMode.auto => 'FLASH AUTO',
-      _ => 'FLASH ON',
+      FlashMode.always => 'FLASH ON',
+      _ => 'TORCH ON',
     };
     _showTransientBadge(label);
   }
@@ -294,31 +421,18 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     setState(() => _showGrainSlider = !_showGrainSlider);
   }
 
-  void _cycleReviewDuration() {
+  void _cycleShutterTimer() {
     HapticFeedback.selectionClick();
-    final nextMs = switch (_prefs.reviewDurationMs) {
-      1000 => 2000,
-      2000 => 3000,
-      3000 => 0,
-      _ => 1000,
+    final nextSec = switch (_prefs.shutterTimerSeconds) {
+      0 => 3,
+      3 => 10,
+      _ => 0,
     };
     setState(() {
-      _prefs = _prefs.copyWith(reviewDurationMs: nextMs);
+      _prefs = _prefs.copyWith(shutterTimerSeconds: nextSec);
     });
     widget.preferencesService.savePreferences(_prefs);
-    _showTransientBadge(
-      nextMs == 0 ? 'REVIEW OFF' : 'REVIEW ${nextMs ~/ 1000}S',
-    );
-  }
-
-  void _toggleAutoApplyStyle() {
-    HapticFeedback.selectionClick();
-    final next = !_prefs.autoApplyStyleOnCapture;
-    setState(() {
-      _prefs = _prefs.copyWith(autoApplyStyleOnCapture: next);
-    });
-    widget.preferencesService.savePreferences(_prefs);
-    _showTransientBadge(next ? 'AUTO STYLE ON' : 'RAW CAPTURE');
+    _showTransientBadge(nextSec == 0 ? 'TIMER OFF' : 'TIMER ${nextSec}S');
   }
 
   void _resetAll() {
@@ -392,9 +506,23 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
   }
 
+  void _cancelCountdown() {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (mounted && _countdownRemaining != 0) {
+      setState(() => _countdownRemaining = 0);
+    }
+  }
+
   Future<void> _handleShutterPressed() async {
     if (_isReviewing) {
       _dismissReview();
+      return;
+    }
+    if (_countdownRemaining > 0) {
+      HapticFeedback.selectionClick();
+      _cancelCountdown();
+      _showTransientBadge('TIMER DIBATALKAN');
       return;
     }
     if (_isTakingPicture) return;
@@ -402,17 +530,54 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
 
-    _isTakingPicture = true;
-    HapticFeedback.mediumImpact();
-    setState(() => _showShutterBlink = true);
-    Timer(const Duration(milliseconds: 80), () {
-      if (mounted) {
-        setState(() => _showShutterBlink = false);
-      }
-    });
+    final timerSec = _prefs.shutterTimerSeconds;
+    if (timerSec > 0) {
+      HapticFeedback.selectionClick();
+      setState(() => _countdownRemaining = timerSec);
+      _countdownTimer?.cancel();
+      _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        if (_countdownRemaining <= 1) {
+          timer.cancel();
+          _countdownTimer = null;
+          setState(() => _countdownRemaining = 0);
+          _executeCapture();
+        } else {
+          HapticFeedback.selectionClick();
+          setState(() => _countdownRemaining -= 1);
+        }
+      });
+      return;
+    }
+
+    await _executeCapture();
+  }
+
+  Future<void> _executeCapture() async {
+    if (_isTakingPicture) return;
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+
+    setState(() => _isTakingPicture = true);
+    HapticFeedback.lightImpact();
 
     try {
+      // Biarkan flash & capture berjalan sinkron di CameraX, baru picu blink saat shutter selesai.
       final xFile = await controller.takePicture();
+
+      if (mounted) {
+        HapticFeedback.mediumImpact();
+        setState(() => _showShutterBlink = true);
+        Timer(const Duration(milliseconds: 80), () {
+          if (mounted) {
+            setState(() => _showShutterBlink = false);
+          }
+        });
+      }
+
       final Uint8List rawBytes;
       try {
         rawBytes = await xFile.readAsBytes();
@@ -428,32 +593,29 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       if (!mounted) return;
 
       final styleSnapshot = _styleNotifier.value;
-      final applyStyle = _prefs.autoApplyStyleOnCapture;
-      final reviewMs = _prefs.reviewDurationMs;
+      final reviewMs = _prefs.reviewDurationMs > 0 ? _prefs.reviewDurationMs : 3000;
 
-      if (reviewMs > 0) {
-        _startReviewOverlay(
-          rawBytes: rawBytes,
-          params: styleSnapshot,
-          applyStyle: applyStyle,
-          durationMs: reviewMs,
-        );
-      }
+      _startReviewOverlay(
+        rawBytes: rawBytes,
+        params: styleSnapshot,
+        durationMs: reviewMs,
+      );
 
-      unawaited(_saveCapturedPhotoInBackground(rawBytes, styleSnapshot, applyStyle));
-    } catch (e) {
+      unawaited(_saveCapturedPhotoInBackground(rawBytes, styleSnapshot));
+    } catch (_) {
       if (mounted) {
         _showTransientBadge('GAGAL MEMOTRET');
       }
     } finally {
-      _isTakingPicture = false;
+      if (mounted) {
+        setState(() => _isTakingPicture = false);
+      }
     }
   }
 
   void _startReviewOverlay({
     required Uint8List rawBytes,
     required StyleParams params,
-    required bool applyStyle,
     required int durationMs,
   }) {
     _reviewTimer?.cancel();
@@ -463,22 +625,19 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _isReviewing = true;
       _reviewRawBytes = rawBytes;
       _reviewDecodedImage = null;
-      _reviewApplyStyle = applyStyle;
       _showFocusOverlay = false;
     });
     if (oldDecoded != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => oldDecoded.dispose());
     }
 
-    if (applyStyle) {
-      ImageLoaderService.decodePreview(rawBytes).then((decoded) {
-        if (!mounted || !_isReviewing || _reviewRawBytes != rawBytes) {
-          decoded.dispose();
-          return;
-        }
-        setState(() => _reviewDecodedImage = decoded);
-      }).catchError((_) {});
-    }
+    ImageLoaderService.decodePreview(rawBytes).then((decoded) {
+      if (!mounted || !_isReviewing || _reviewRawBytes != rawBytes) {
+        decoded.dispose();
+        return;
+      }
+      setState(() => _reviewDecodedImage = decoded);
+    }).catchError((_) {});
 
     _reviewTimer = Timer(Duration(milliseconds: durationMs), _dismissReview);
   }
@@ -503,20 +662,16 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   Future<void> _saveCapturedPhotoInBackground(
     Uint8List rawBytes,
     StyleParams params,
-    bool applyStyle,
   ) async {
     try {
       final savedBytes = await ImageExportService.saveCapturedPhotoToGallery(
         rawBytes: rawBytes,
         params: params,
-        applyStyle: applyStyle,
-      );
-      final recipeCode = RecipeCodec.encode(
-        applyStyle ? params : StyleParams.defaults,
+        applyStyle: true,
       );
       final entry = await widget.captureStoreService.saveCapturedBytes(
         savedBytes,
-        recipeCode,
+        RecipeCodec.encode(params),
       );
       if (mounted) {
         setState(() => _latestPhoto = entry);
@@ -561,6 +716,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   Future<void> _openGalleryScreen() async {
     _dismissReview();
+    _cancelCountdown();
     final updatedParams = await Navigator.of(context).push<StyleParams>(
       MaterialPageRoute<StyleParams>(
         builder: (_) => GalleryScreen(
@@ -606,7 +762,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             ],
             const SizedBox(height: 14),
             _buildBottomControlDeck(),
-            // Ruang napas ekstra agar tombol shutter tidak mepet navigasi Android.
             const SizedBox(height: 28),
           ],
         ),
@@ -670,11 +825,18 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final flashIcon = switch (_flashMode) {
       FlashMode.auto => Icons.flash_auto_rounded,
       FlashMode.always => Icons.flash_on_rounded,
+      FlashMode.torch => Icons.flashlight_on_rounded,
       _ => Icons.flash_off_rounded,
     };
 
+    final timerIcon = switch (_prefs.shutterTimerSeconds) {
+      3 => Icons.timer_3_outlined,
+      10 => Icons.timer_10_outlined,
+      _ => Icons.timer_off_outlined,
+    };
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 28),
+      padding: const EdgeInsets.symmetric(horizontal: 34),
       child: ValueListenableBuilder<StyleParams>(
         valueListenable: _styleNotifier,
         builder: (context, params, _) {
@@ -705,16 +867,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                     onTap: _toggleGrainSlider,
                   ),
                   _TopIconButton(
-                    icon: _prefs.reviewDurationMs > 0
-                        ? Icons.timer_outlined
-                        : Icons.timer_off_outlined,
-                    active: _prefs.reviewDurationMs > 0,
-                    onTap: _cycleReviewDuration,
-                  ),
-                  _TopIconButton(
-                    icon: Icons.auto_awesome_rounded,
-                    active: _prefs.autoApplyStyleOnCapture,
-                    onTap: _toggleAutoApplyStyle,
+                    icon: timerIcon,
+                    active: _prefs.shutterTimerSeconds > 0,
+                    onTap: _cycleShutterTimer,
                   ),
                 ],
               );
@@ -818,6 +973,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       );
     }
 
+    final canFlip = _backCameras.isNotEmpty && _frontCameras.isNotEmpty;
+
     return LayoutBuilder(
       builder: (context, constraints) {
         return Stack(
@@ -839,7 +996,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                 showGridNotifier: _showGridNotifier,
               ),
             ),
-            if (_showFocusOverlay && _focusPointNormalized != null && !_isReviewing) ...[
+            if (_showFocusOverlay &&
+                _focusPointNormalized != null &&
+                !_isReviewing) ...[
               Positioned(
                 left: (_focusPointNormalized!.dx * constraints.maxWidth) - 24,
                 top: (_focusPointNormalized!.dy * constraints.maxHeight) - 24,
@@ -931,7 +1090,92 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                   ),
                 ),
               ),
-            if (!_isReviewing && _cameras.length > 1)
+            if (_countdownRemaining > 0)
+              IgnorePointer(
+                child: Center(
+                  child: Container(
+                    width: 86,
+                    height: 86,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.black.withValues(alpha: 0.52),
+                      border: Border.all(
+                        color: ToneCamTheme.accent.withValues(alpha: 0.8),
+                        width: 2,
+                      ),
+                    ),
+                    child: Text(
+                      '$_countdownRemaining',
+                      style: const TextStyle(
+                        color: ToneCamTheme.textPrimary,
+                        fontSize: 40,
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (!_isReviewing &&
+                _countdownRemaining == 0 &&
+                _zoomStops.length > 1)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 14,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ToneCamTheme.surface.withValues(alpha: 0.62),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final stop in _zoomStops)
+                          GestureDetector(
+                            onTap: () => _selectZoomStop(stop),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.rectangle,
+                                borderRadius: BorderRadius.circular(999),
+                                color: _activeZoomLabel == stop.label
+                                    ? ToneCamTheme.accent
+                                    : Colors.transparent,
+                              ),
+                              child: Text(
+                                stop.label,
+                                style: TextStyle(
+                                  color: _activeZoomLabel == stop.label
+                                      ? ToneCamTheme.background
+                                      : ToneCamTheme.textPrimary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (!_isReviewing && canFlip)
               Positioned(
                 right: 12,
                 bottom: 12,
@@ -962,17 +1206,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                 program: _program,
                 styleNotifier: _reviewStyleNotifier,
                 showGridNotifier: _showGridNotifier,
-                applyStyle: _reviewApplyStyle,
+                applyStyle: true,
                 durationMs: _prefs.reviewDurationMs > 0
                     ? _prefs.reviewDurationMs
-                    : 2000,
+                    : 3000,
                 onTapEdit: () {
                   final bytes = _reviewRawBytes;
                   if (bytes == null) return;
-                  _openEditorWithBytes(
-                    bytes,
-                    _reviewStyleNotifier.value,
-                  );
+                  _openEditorWithBytes(bytes, _reviewStyleNotifier.value);
                 },
               ),
             IgnorePointer(
@@ -1021,6 +1262,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                   ),
                   _CameraShutterButton(
                     size: 54,
+                    isBusy: _isTakingPicture,
+                    isCountingDown: _countdownRemaining > 0,
                     onTap: _handleShutterPressed,
                   ),
                 ],
@@ -1035,6 +1278,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                   ),
                   _CameraShutterButton(
                     size: 70,
+                    isBusy: _isTakingPicture,
+                    isCountingDown: _countdownRemaining > 0,
                     onTap: _handleShutterPressed,
                   ),
                   MiniToneColorPad(
@@ -1152,10 +1397,14 @@ class _LatestThumbnailButton extends StatelessWidget {
 class _CameraShutterButton extends StatelessWidget {
   const _CameraShutterButton({
     required this.size,
+    required this.isBusy,
+    required this.isCountingDown,
     required this.onTap,
   });
 
   final double size;
+  final bool isBusy;
+  final bool isCountingDown;
   final VoidCallback onTap;
 
   @override
@@ -1169,7 +1418,9 @@ class _CameraShutterButton extends StatelessWidget {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.92),
+            color: (isBusy || isCountingDown)
+                ? ToneCamTheme.accent
+                : Colors.white.withValues(alpha: 0.92),
             width: 2.5,
           ),
         ),
@@ -1181,6 +1432,13 @@ class _CameraShutterButton extends StatelessWidget {
               shape: BoxShape.circle,
               color: Colors.white,
             ),
+            child: isCountingDown
+                ? Icon(
+                    Icons.stop_rounded,
+                    size: size >= 64 ? 26 : 20,
+                    color: ToneCamTheme.background,
+                  )
+                : null,
           ),
         ),
       ),

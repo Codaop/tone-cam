@@ -99,6 +99,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   // Post-Capture Review state (default 3s)
   Timer? _reviewTimer;
   bool _isReviewing = false;
+  bool _reviewFlipHorizontal = false;
   Uint8List? _reviewRawBytes;
   ui.Image? _reviewDecodedImage;
 
@@ -593,15 +594,23 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       if (!mounted) return;
 
       final styleSnapshot = _styleNotifier.value;
+      final isFrontCapture = _isFrontCamera;
       final reviewMs = _prefs.reviewDurationMs > 0 ? _prefs.reviewDurationMs : 3000;
 
       _startReviewOverlay(
         rawBytes: rawBytes,
         params: styleSnapshot,
         durationMs: reviewMs,
+        flipHorizontal: isFrontCapture,
       );
 
-      unawaited(_saveCapturedPhotoInBackground(rawBytes, styleSnapshot));
+      unawaited(
+        _saveCapturedPhotoInBackground(
+          rawBytes,
+          styleSnapshot,
+          flipHorizontal: isFrontCapture,
+        ),
+      );
     } catch (_) {
       if (mounted) {
         _showTransientBadge('GAGAL MEMOTRET');
@@ -617,12 +626,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     required Uint8List rawBytes,
     required StyleParams params,
     required int durationMs,
+    required bool flipHorizontal,
   }) {
     _reviewTimer?.cancel();
     final oldDecoded = _reviewDecodedImage;
     _reviewStyleNotifier.value = params;
     setState(() {
       _isReviewing = true;
+      _reviewFlipHorizontal = flipHorizontal;
       _reviewRawBytes = rawBytes;
       _reviewDecodedImage = null;
       _showFocusOverlay = false;
@@ -651,6 +662,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
     setState(() {
       _isReviewing = false;
+      _reviewFlipHorizontal = false;
       _reviewRawBytes = null;
       _reviewDecodedImage = null;
     });
@@ -661,16 +673,19 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   Future<void> _saveCapturedPhotoInBackground(
     Uint8List rawBytes,
-    StyleParams params,
-  ) async {
+    StyleParams params, {
+    required bool flipHorizontal,
+  }) async {
     try {
-      final savedBytes = await ImageExportService.saveCapturedPhotoToGallery(
+      final result = await ImageExportService.saveCapturedPhotoToGallery(
         rawBytes: rawBytes,
         params: params,
         applyStyle: true,
+        flipHorizontal: flipHorizontal,
+        watermark: _prefs.enableWatermark,
       );
       final entry = await widget.captureStoreService.saveCapturedBytes(
-        savedBytes,
+        result.editableBytes,
         RecipeCodec.encode(params),
       );
       if (mounted) {
@@ -685,8 +700,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   Future<void> _openEditorWithBytes(
     Uint8List bytes,
-    StyleParams params,
-  ) async {
+    StyleParams params, {
+    bool flipHorizontal = false,
+  }) async {
     _dismissReview();
     final updatedParams = await Navigator.of(context).push<StyleParams>(
       MaterialPageRoute<StyleParams>(
@@ -697,6 +713,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           initialSavedRecipes: _savedRecipes,
           initialImageBytes: bytes,
           initialStyleParams: params,
+          initialFlipHorizontal: flipHorizontal,
           showBackButton: true,
         ),
       ),
@@ -748,7 +765,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         child: Column(
           children: [
             const SizedBox(height: 8),
-            _buildTopParameterPill(),
+            _buildTopHeader(),
             const SizedBox(height: 10),
             _buildIconUtilityBar(),
             const SizedBox(height: 8),
@@ -769,26 +786,71 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     );
   }
 
+  Widget _buildTopHeader() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          const SizedBox(width: 36),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Center(child: _buildTopParameterPill()),
+          ),
+          const SizedBox(width: 8),
+          ValueListenableBuilder<StyleParams>(
+            valueListenable: _styleNotifier,
+            builder: (context, params, _) {
+              final showReset = !params.isDefault;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: showReset ? _resetAll : null,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: ToneCamTheme.surface.withValues(alpha: 0.75),
+                    border: Border.all(
+                      color: showReset
+                          ? ToneCamTheme.accent.withValues(alpha: 0.5)
+                          : Colors.white.withValues(alpha: 0.12),
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.refresh_rounded,
+                    size: 18,
+                    color: showReset
+                        ? ToneCamTheme.accent
+                        : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTopParameterPill() {
     return ValueListenableBuilder<StyleParams>(
       valueListenable: _styleNotifier,
       builder: (context, params, _) {
-        final showReset = !params.isDefault;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                decoration: BoxDecoration(
-                  color: ToneCamTheme.surface.withValues(alpha: 0.75),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.10),
-                  ),
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              decoration: BoxDecoration(
+                color: ToneCamTheme.surface.withValues(alpha: 0.75),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.10),
                 ),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -799,17 +861,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                     _ParamReadout(
                       label: 'PALETTE',
                       value: params.palette.round(),
-                    ),
-                    const SizedBox(width: 12),
-                    GestureDetector(
-                      onTap: showReset ? _resetAll : null,
-                      child: Icon(
-                        Icons.refresh_rounded,
-                        size: 18,
-                        color: showReset
-                            ? ToneCamTheme.accent
-                            : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
-                      ),
                     ),
                   ],
                 ),
@@ -885,15 +936,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       padding: const EdgeInsets.symmetric(horizontal: 22),
       child: Column(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-            decoration: BoxDecoration(
-              color: ToneCamTheme.surface.withValues(alpha: 0.75),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: const Text('MOOD', style: ToneCamTheme.labelStyle),
-          ),
-          const SizedBox(height: 6),
           Expanded(
             child: Center(
               child: AspectRatio(
@@ -1207,13 +1249,18 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                 styleNotifier: _reviewStyleNotifier,
                 showGridNotifier: _showGridNotifier,
                 applyStyle: true,
+                flipHorizontal: _reviewFlipHorizontal,
                 durationMs: _prefs.reviewDurationMs > 0
                     ? _prefs.reviewDurationMs
                     : 3000,
                 onTapEdit: () {
                   final bytes = _reviewRawBytes;
                   if (bytes == null) return;
-                  _openEditorWithBytes(bytes, _reviewStyleNotifier.value);
+                  _openEditorWithBytes(
+                    bytes,
+                    _reviewStyleNotifier.value,
+                    flipHorizontal: _reviewFlipHorizontal,
+                  );
                 },
               ),
             IgnorePointer(

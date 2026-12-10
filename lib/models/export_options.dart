@@ -76,6 +76,7 @@ class ExportOptions {
     this.aspectRatio = ExportAspectRatio.original,
     this.fitMode = ExportFitMode.fit,
     this.whiteBorder = false,
+    this.watermark = true,
   });
 
   static const int maxGpuDimension = 4096;
@@ -86,18 +87,21 @@ class ExportOptions {
   final ExportAspectRatio aspectRatio;
   final ExportFitMode fitMode;
   final bool whiteBorder;
+  final bool watermark;
 
   ExportOptions copyWith({
     ExportResolutionMode? resolutionMode,
     ExportAspectRatio? aspectRatio,
     ExportFitMode? fitMode,
     bool? whiteBorder,
+    bool? watermark,
   }) {
     return ExportOptions(
       resolutionMode: resolutionMode ?? this.resolutionMode,
       aspectRatio: aspectRatio ?? this.aspectRatio,
       fitMode: fitMode ?? this.fitMode,
       whiteBorder: whiteBorder ?? this.whiteBorder,
+      watermark: watermark ?? this.watermark,
     );
   }
 
@@ -237,10 +241,16 @@ class ExportOptions {
         other.resolutionMode == resolutionMode &&
         other.aspectRatio == aspectRatio &&
         other.fitMode == fitMode &&
-        other.whiteBorder == whiteBorder;
+        other.whiteBorder == whiteBorder &&
+        other.watermark == watermark;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(resolutionMode, aspectRatio, fitMode, whiteBorder);
+  int get hashCode => Object.hash(
+        resolutionMode,
+        aspectRatio,
+        fitMode,
+        whiteBorder,
+        watermark,
+      );
 }

@@ -66,6 +66,8 @@ void main() {
       expect(layout.dstRect.top, 65.0);
       expect(layout.photoTargetWidth, 950);
       expect(layout.photoTargetHeight, 1220);
+      expect(bordered.watermark, isTrue);
+      expect(bordered.copyWith(watermark: false).watermark, isFalse);
     });
   });
 }

@@ -10,6 +10,7 @@ class AppPreferences {
     this.shutterTimerSeconds = 0,
     this.showGrid = false,
     this.autoApplyStyleOnCapture = true,
+    this.enableWatermark = true,
     this.defaultExportMode = ExportResolutionMode.socialSharp,
   });
 
@@ -18,6 +19,7 @@ class AppPreferences {
   final int shutterTimerSeconds;
   final bool showGrid;
   final bool autoApplyStyleOnCapture;
+  final bool enableWatermark;
   final ExportResolutionMode defaultExportMode;
 
   AppPreferences copyWith({
@@ -26,6 +28,7 @@ class AppPreferences {
     int? shutterTimerSeconds,
     bool? showGrid,
     bool? autoApplyStyleOnCapture,
+    bool? enableWatermark,
     ExportResolutionMode? defaultExportMode,
   }) {
     return AppPreferences(
@@ -35,6 +38,7 @@ class AppPreferences {
       showGrid: showGrid ?? this.showGrid,
       autoApplyStyleOnCapture:
           autoApplyStyleOnCapture ?? this.autoApplyStyleOnCapture,
+      enableWatermark: enableWatermark ?? this.enableWatermark,
       defaultExportMode: defaultExportMode ?? this.defaultExportMode,
     );
   }
@@ -46,6 +50,7 @@ class AppPreferences {
       'shutterTimerSeconds': shutterTimerSeconds,
       'showGrid': showGrid,
       'autoApplyStyleOnCapture': autoApplyStyleOnCapture,
+      'enableWatermark': enableWatermark,
       'defaultExportMode': defaultExportMode.name,
     };
   }
@@ -62,6 +67,7 @@ class AppPreferences {
       shutterTimerSeconds: safeTimer,
       showGrid: json['showGrid'] as bool? ?? false,
       autoApplyStyleOnCapture: json['autoApplyStyleOnCapture'] as bool? ?? true,
+      enableWatermark: json['enableWatermark'] as bool? ?? true,
       defaultExportMode: ExportResolutionMode.fromName(
         json['defaultExportMode'] as String?,
       ),
@@ -77,6 +83,7 @@ class AppPreferences {
         other.shutterTimerSeconds == shutterTimerSeconds &&
         other.showGrid == showGrid &&
         other.autoApplyStyleOnCapture == autoApplyStyleOnCapture &&
+        other.enableWatermark == enableWatermark &&
         other.defaultExportMode == defaultExportMode;
   }
 
@@ -87,6 +94,7 @@ class AppPreferences {
         shutterTimerSeconds,
         showGrid,
         autoApplyStyleOnCapture,
+        enableWatermark,
         defaultExportMode,
       );
 }

@@ -99,6 +99,7 @@ void main() {
       const defaults = AppPreferences();
       expect(defaults.reviewDurationMs, 3000);
       expect(defaults.shutterTimerSeconds, 0);
+      expect(defaults.enableWatermark, isTrue);
 
       for (final timerSec in <int>[0, 3, 10]) {
         final prefs = AppPreferences(
@@ -107,6 +108,7 @@ void main() {
           shutterTimerSeconds: timerSec,
           showGrid: true,
           autoApplyStyleOnCapture: true,
+          enableWatermark: timerSec != 10,
           defaultExportMode: ExportResolutionMode.fullResolution,
         );
         expect(AppPreferences.fromJson(prefs.toJson()), prefs);

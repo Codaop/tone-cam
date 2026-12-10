@@ -17,6 +17,7 @@ class CaptureReviewOverlay extends StatelessWidget {
     required this.applyStyle,
     required this.durationMs,
     required this.onTapEdit,
+    this.flipHorizontal = false,
   });
 
   final Uint8List rawBytes;
@@ -27,48 +28,61 @@ class CaptureReviewOverlay extends StatelessWidget {
   final bool applyStyle;
   final int durationMs;
   final VoidCallback onTapEdit;
+  final bool flipHorizontal;
+
+  Widget _buildPhotoLayer() {
+    if (applyStyle && decodedImage != null) {
+      return FittedBox(
+        fit: BoxFit.cover,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox(
+          width: decodedImage!.width.toDouble(),
+          height: decodedImage!.height.toDouble(),
+          child: PhotoShaderCanvas(
+            image: decodedImage!,
+            program: program,
+            styleNotifier: styleNotifier,
+            showOriginalNotifier: const _FalseListenable(),
+            showGridNotifier: showGridNotifier,
+          ),
+        ),
+      );
+    }
+
+    if (applyStyle) {
+      return ColorFiltered(
+        colorFilter: ColorFilter.matrix(
+          buildMoodColorMatrix(styleNotifier.value),
+        ),
+        child: Image.memory(
+          rawBytes,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+        ),
+      );
+    }
+
+    return Image.memory(
+      rawBytes,
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final photoLayer = _buildPhotoLayer();
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTapEdit,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (applyStyle && decodedImage != null)
-            FittedBox(
-              fit: BoxFit.cover,
-              clipBehavior: Clip.hardEdge,
-              child: SizedBox(
-                width: decodedImage!.width.toDouble(),
-                height: decodedImage!.height.toDouble(),
-                child: PhotoShaderCanvas(
-                  image: decodedImage!,
-                  program: program,
-                  styleNotifier: styleNotifier,
-                  showOriginalNotifier: const _FalseListenable(),
-                  showGridNotifier: showGridNotifier,
-                ),
-              ),
-            )
-          else if (applyStyle)
-            ColorFiltered(
-              colorFilter: ColorFilter.matrix(
-                buildMoodColorMatrix(styleNotifier.value),
-              ),
-              child: Image.memory(
-                rawBytes,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-              ),
-            )
+          if (flipHorizontal)
+            Transform.flip(flipX: true, child: photoLayer)
           else
-            Image.memory(
-              rawBytes,
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-            ),
+            photoLayer,
           Positioned(
             right: 12,
             bottom: 12,

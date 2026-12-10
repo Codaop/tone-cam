@@ -11,7 +11,6 @@ import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/image_export_service.dart';
 import 'package:tonecam/services/image_loader_service.dart';
 import 'package:tonecam/services/preferences_service.dart';
-import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/services/shader_service.dart';
 import 'package:tonecam/services/social_share_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
@@ -32,6 +31,7 @@ class EditorScreen extends StatefulWidget {
     this.captureStoreService,
     this.initialImageBytes,
     this.initialStyleParams,
+    this.initialFlipHorizontal = false,
     this.showBackButton = false,
   });
 
@@ -41,6 +41,7 @@ class EditorScreen extends StatefulWidget {
   final List<SavedRecipe> initialSavedRecipes;
   final Uint8List? initialImageBytes;
   final StyleParams? initialStyleParams;
+  final bool initialFlipHorizontal;
   final bool showBackButton;
 
   @override
@@ -56,6 +57,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   late AppPreferences _prefs;
   late List<SavedRecipe> _savedRecipes;
+  late bool _isFlippedHorizontal;
 
   ui.FragmentProgram? _program;
   ui.Image? _previewImage;
@@ -72,6 +74,7 @@ class _EditorScreenState extends State<EditorScreen> {
     super.initState();
     _prefs = widget.initialPreferences;
     _savedRecipes = List<SavedRecipe>.from(widget.initialSavedRecipes);
+    _isFlippedHorizontal = widget.initialFlipHorizontal;
     _styleNotifier = ValueNotifier<StyleParams>(
       widget.initialStyleParams ?? _prefs.lastStyleParams,
     );
@@ -162,6 +165,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _sourceBytes = bytes;
         _sourceWidth = exportDims.width.round();
         _sourceHeight = exportDims.height.round();
+        _isFlippedHorizontal = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
     } catch (e) {
@@ -204,6 +208,11 @@ class _EditorScreenState extends State<EditorScreen> {
   void _toggleGrainSlider() {
     HapticFeedback.selectionClick();
     setState(() => _showGrainSlider = !_showGrainSlider);
+  }
+
+  void _toggleFlipHorizontal() {
+    HapticFeedback.selectionClick();
+    setState(() => _isFlippedHorizontal = !_isFlippedHorizontal);
   }
 
   void _stepMood(int delta) {
@@ -259,19 +268,20 @@ class _EditorScreenState extends State<EditorScreen> {
           sourceHeight: _sourceHeight ?? image.height,
           initialOptions: ExportOptions(
             resolutionMode: _prefs.defaultExportMode,
+            watermark: _prefs.enableWatermark,
           ),
           onExport: (options) async {
-            _prefs = _prefs.copyWith(defaultExportMode: options.resolutionMode);
+            _prefs = _prefs.copyWith(
+              defaultExportMode: options.resolutionMode,
+              enableWatermark: options.watermark,
+            );
             await widget.preferencesService.savePreferences(_prefs);
             try {
               final result = await ImageExportService.exportToGallery(
                 sourceBytes: bytes,
                 params: _styleNotifier.value,
                 options: options,
-              );
-              await widget.captureStoreService?.saveCapturedBytes(
-                result.jpegBytes,
-                RecipeCodec.encode(_styleNotifier.value),
+                flipHorizontal: _isFlippedHorizontal,
               );
               if (mounted) {
                 _showMessage(
@@ -285,13 +295,17 @@ class _EditorScreenState extends State<EditorScreen> {
             }
           },
           onShareSocial: (options, platform) async {
-            _prefs = _prefs.copyWith(defaultExportMode: options.resolutionMode);
+            _prefs = _prefs.copyWith(
+              defaultExportMode: options.resolutionMode,
+              enableWatermark: options.watermark,
+            );
             await widget.preferencesService.savePreferences(_prefs);
             try {
               final rendered = await ImageExportService.renderToJpegBytes(
                 sourceBytes: bytes,
                 params: _styleNotifier.value,
                 options: options,
+                flipHorizontal: _isFlippedHorizontal,
               );
               final status = await SocialShareService.shareImageBytes(
                 jpegBytes: rendered.jpegBytes,
@@ -360,10 +374,10 @@ class _EditorScreenState extends State<EditorScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (widget.showBackButton) ...[
+          if (widget.showBackButton)
             GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: () => Navigator.of(context).pop(_styleNotifier.value),
               child: Container(
                 width: 36,
@@ -381,10 +395,44 @@ class _EditorScreenState extends State<EditorScreen> {
                   color: ToneCamTheme.textPrimary,
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          Flexible(child: _buildTopParameterPill()),
+            )
+          else
+            const SizedBox(width: 36),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Center(child: _buildTopParameterPill()),
+          ),
+          const SizedBox(width: 8),
+          ValueListenableBuilder<StyleParams>(
+            valueListenable: _styleNotifier,
+            builder: (context, params, _) {
+              final showReset = !params.isDefault;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: showReset ? _resetAll : null,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: ToneCamTheme.surface.withValues(alpha: 0.75),
+                    border: Border.all(
+                      color: showReset
+                          ? ToneCamTheme.accent.withValues(alpha: 0.5)
+                          : Colors.white.withValues(alpha: 0.12),
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.refresh_rounded,
+                    size: 18,
+                    color: showReset
+                        ? ToneCamTheme.accent
+                        : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+                  ),
+                ),
+              );
+            },
+          ),
         ],
       ),
     );
@@ -394,7 +442,6 @@ class _EditorScreenState extends State<EditorScreen> {
     return ValueListenableBuilder<StyleParams>(
       valueListenable: _styleNotifier,
       builder: (context, params, _) {
-        final showReset = !params.isDefault;
         return ClipRRect(
           borderRadius: BorderRadius.circular(999),
           child: BackdropFilter(
@@ -408,29 +455,21 @@ class _EditorScreenState extends State<EditorScreen> {
                   color: Colors.white.withValues(alpha: 0.10),
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _ParamReadout(label: 'TONE', value: params.tone.round()),
-                  const SizedBox(width: 14),
-                  _ParamReadout(label: 'COLOR', value: params.color.round()),
-                  const SizedBox(width: 14),
-                  _ParamReadout(
-                    label: 'PALETTE',
-                    value: params.palette.round(),
-                  ),
-                  const SizedBox(width: 12),
-                  GestureDetector(
-                    onTap: showReset ? _resetAll : null,
-                    child: Icon(
-                      Icons.refresh_rounded,
-                      size: 18,
-                      color: showReset
-                          ? ToneCamTheme.accent
-                          : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ParamReadout(label: 'TONE', value: params.tone.round()),
+                    const SizedBox(width: 14),
+                    _ParamReadout(label: 'COLOR', value: params.color.round()),
+                    const SizedBox(width: 14),
+                    _ParamReadout(
+                      label: 'PALETTE',
+                      value: params.palette.round(),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -441,7 +480,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildUtilityBar() {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 40),
+      padding: const EdgeInsets.symmetric(horizontal: 34),
       child: ValueListenableBuilder<StyleParams>(
         valueListenable: _styleNotifier,
         builder: (context, params, _) {
@@ -465,6 +504,11 @@ class _EditorScreenState extends State<EditorScreen> {
                     icon: Icons.grain_rounded,
                     active: _showGrainSlider || params.grain.round() > 0,
                     onTap: _toggleGrainSlider,
+                  ),
+                  _TopIconButton(
+                    icon: Icons.flip_rounded,
+                    active: _isFlippedHorizontal,
+                    onTap: _toggleFlipHorizontal,
                   ),
                   _TopIconButton(
                     icon: Icons.share_rounded,
@@ -537,19 +581,21 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
 
+    final shaderCanvas = ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: PhotoShaderCanvas(
+        image: image,
+        program: _program,
+        styleNotifier: _styleNotifier,
+        showOriginalNotifier: _showOriginalNotifier,
+        showGridNotifier: _showGridNotifier,
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Column(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-            decoration: BoxDecoration(
-              color: ToneCamTheme.surface.withValues(alpha: 0.75),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: const Text('MOOD', style: ToneCamTheme.labelStyle),
-          ),
-          const SizedBox(height: 6),
           Expanded(
             child: Center(
               child: GestureDetector(
@@ -570,16 +616,10 @@ class _EditorScreenState extends State<EditorScreen> {
                   aspectRatio: image.width / image.height,
                   child: Stack(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: PhotoShaderCanvas(
-                          image: image,
-                          program: _program,
-                          styleNotifier: _styleNotifier,
-                          showOriginalNotifier: _showOriginalNotifier,
-                          showGridNotifier: _showGridNotifier,
-                        ),
-                      ),
+                      if (_isFlippedHorizontal)
+                        Transform.flip(flipX: true, child: shaderCanvas)
+                      else
+                        shaderCanvas,
                       ValueListenableBuilder<bool>(
                         valueListenable: _showOriginalNotifier,
                         builder: (context, isOriginal, _) {

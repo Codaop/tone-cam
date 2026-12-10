@@ -249,6 +249,60 @@ class _ExportSheetState extends State<ExportSheet> {
                 ],
               ),
             ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: ToneCamTheme.background.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.08),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Watermark Minimalis',
+                        style: TextStyle(
+                          color: ToneCamTheme.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Stempel halus ala BeReal / Locket',
+                        style: TextStyle(
+                          color: ToneCamTheme.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Switch(
+                    value: _options.watermark,
+                    thumbColor: WidgetStateProperty.resolveWith((states) {
+                      return states.contains(WidgetState.selected)
+                          ? ToneCamTheme.background
+                          : Colors.white;
+                    }),
+                    trackColor: WidgetStateProperty.resolveWith((states) {
+                      return states.contains(WidgetState.selected)
+                          ? ToneCamTheme.accent
+                          : Colors.white.withValues(alpha: 0.18);
+                    }),
+                    onChanged: _isBusy
+                        ? null
+                        : (val) => setState(() {
+                              _options = _options.copyWith(watermark: val);
+                            }),
+                  ),
+                ],
+              ),
+            ),
             if (showSocialButtons) ...[
               const SizedBox(height: 16),
               const Text(

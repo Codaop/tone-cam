@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tonecam/models/app_preferences.dart';
+import 'package:tonecam/models/captured_photo.dart';
 import 'package:tonecam/models/saved_recipe.dart';
 
 class PreferencesService {
@@ -8,6 +9,7 @@ class PreferencesService {
 
   static const String _prefsKey = 'tonecam_prefs_v1';
   static const String _recipesKey = 'tonecam_saved_recipes_v1';
+  static const String _capturedPhotosKey = 'tonecam_captured_photos_v1';
 
   final SharedPreferences _prefs;
 
@@ -58,5 +60,29 @@ class PreferencesService {
   Future<void> saveRecipes(List<SavedRecipe> recipes) async {
     final encoded = jsonEncode(recipes.map((r) => r.toJson()).toList());
     await _prefs.setString(_recipesKey, encoded);
+  }
+
+  List<CapturedPhoto> loadCapturedPhotos() {
+    final raw = _prefs.getString(_capturedPhotosKey);
+    if (raw == null || raw.isEmpty) {
+      return <CapturedPhoto>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map<String, dynamic>>()
+            .map(CapturedPhoto.fromJson)
+            .toList();
+      }
+    } catch (_) {
+      // Fallback ke daftar kosong jika payload tersimpan rusak.
+    }
+    return <CapturedPhoto>[];
+  }
+
+  Future<void> saveCapturedPhotos(List<CapturedPhoto> photos) async {
+    final encoded = jsonEncode(photos.map((p) => p.toJson()).toList());
+    await _prefs.setString(_capturedPhotosKey, encoded);
   }
 }

@@ -1,8 +1,8 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:material_ui/material_ui.dart' show Colors, Paint, FilterQuality;
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:gal/gal.dart';
+import 'package:material_ui/material_ui.dart' show Colors, Paint, FilterQuality;
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/services/image_loader_service.dart';
@@ -13,29 +13,37 @@ class ExportResult {
     required this.width,
     required this.height,
     required this.byteSize,
+    required this.jpegBytes,
   });
 
   final int width;
   final int height;
   final int byteSize;
+  final Uint8List jpegBytes;
+}
+
+class RenderedPhotoResult {
+  const RenderedPhotoResult({
+    required this.jpegBytes,
+    required this.width,
+    required this.height,
+  });
+
+  final Uint8List jpegBytes;
+  final int width;
+  final int height;
 }
 
 class ImageExportService {
   ImageExportService._();
 
-  static Future<ExportResult> exportToGallery({
+  static const String toneCamAlbum = 'ToneCam';
+
+  static Future<RenderedPhotoResult> renderToJpegBytes({
     required Uint8List sourceBytes,
     required StyleParams params,
     required ExportOptions options,
   }) async {
-    final hasAccess = await Gal.hasAccess(toAlbum: true);
-    if (!hasAccess) {
-      final granted = await Gal.requestAccess(toAlbum: true);
-      if (!granted) {
-        throw StateError('Izin penyimpanan galeri diperlukan untuk menyimpan foto.');
-      }
-    }
-
     final program = await ShaderService.instance.loadProgram();
     final sourceImage = await ImageLoaderService.decodeExportSource(sourceBytes);
 
@@ -114,12 +122,10 @@ class ImageExportService {
         keepExif: false,
       );
 
-      await Gal.putImageBytes(jpegBytes, album: 'ToneCam');
-
-      return ExportResult(
+      return RenderedPhotoResult(
+        jpegBytes: jpegBytes,
         width: layout.outputWidth,
         height: layout.outputHeight,
-        byteSize: jpegBytes.length,
       );
     } finally {
       shader?.dispose();
@@ -127,6 +133,63 @@ class ImageExportService {
       gradedImage?.dispose();
       croppedImage?.dispose();
       sourceImage.dispose();
+    }
+  }
+
+  static Future<ExportResult> exportToGallery({
+    required Uint8List sourceBytes,
+    required StyleParams params,
+    required ExportOptions options,
+  }) async {
+    await _ensureGalleryPermission();
+
+    final rendered = await renderToJpegBytes(
+      sourceBytes: sourceBytes,
+      params: params,
+      options: options,
+    );
+
+    await Gal.putImageBytes(rendered.jpegBytes, album: toneCamAlbum);
+
+    return ExportResult(
+      width: rendered.width,
+      height: rendered.height,
+      byteSize: rendered.jpegBytes.length,
+      jpegBytes: rendered.jpegBytes,
+    );
+  }
+
+  static Future<Uint8List> saveCapturedPhotoToGallery({
+    required Uint8List rawBytes,
+    required StyleParams params,
+    required bool applyStyle,
+  }) async {
+    final Uint8List outputBytes;
+    if (applyStyle) {
+      final rendered = await renderToJpegBytes(
+        sourceBytes: rawBytes,
+        params: params,
+        options: const ExportOptions(
+          resolutionMode: ExportResolutionMode.fullResolution,
+        ),
+      );
+      outputBytes = rendered.jpegBytes;
+    } else {
+      outputBytes = rawBytes;
+    }
+
+    await _ensureGalleryPermission();
+    await Gal.putImageBytes(outputBytes, album: toneCamAlbum);
+    return outputBytes;
+  }
+
+  static Future<void> _ensureGalleryPermission() async {
+    final hasAccess = await Gal.hasAccess(toAlbum: true);
+    if (!hasAccess) {
+      final granted = await Gal.requestAccess(toAlbum: true);
+      if (!granted) {
+        throw StateError('Izin penyimpanan galeri diperlukan untuk menyimpan foto.');
+      }
     }
   }
 

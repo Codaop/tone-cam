@@ -1,14 +1,17 @@
+import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:tonecam/models/app_preferences.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/saved_recipe.dart';
 import 'package:tonecam/models/style_params.dart';
+import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/image_export_service.dart';
 import 'package:tonecam/services/image_loader_service.dart';
 import 'package:tonecam/services/preferences_service.dart';
+import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/services/shader_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
 import 'package:tonecam/widgets/export_sheet.dart';
@@ -25,11 +28,19 @@ class EditorScreen extends StatefulWidget {
     required this.preferencesService,
     required this.initialPreferences,
     required this.initialSavedRecipes,
+    this.captureStoreService,
+    this.initialImageBytes,
+    this.initialStyleParams,
+    this.showBackButton = false,
   });
 
   final PreferencesService preferencesService;
+  final CaptureStoreService? captureStoreService;
   final AppPreferences initialPreferences;
   final List<SavedRecipe> initialSavedRecipes;
+  final Uint8List? initialImageBytes;
+  final StyleParams? initialStyleParams;
+  final bool showBackButton;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
@@ -58,9 +69,14 @@ class _EditorScreenState extends State<EditorScreen> {
     super.initState();
     _prefs = widget.initialPreferences;
     _savedRecipes = List<SavedRecipe>.from(widget.initialSavedRecipes);
-    _styleNotifier = ValueNotifier<StyleParams>(_prefs.lastStyleParams);
+    _styleNotifier = ValueNotifier<StyleParams>(
+      widget.initialStyleParams ?? _prefs.lastStyleParams,
+    );
     _showGridNotifier = ValueNotifier<bool>(_prefs.showGrid);
     _initShader();
+    if (widget.initialImageBytes != null) {
+      _loadBytes(widget.initialImageBytes!);
+    }
   }
 
   Future<void> _initShader() async {
@@ -72,6 +88,31 @@ class _EditorScreenState extends State<EditorScreen> {
     } catch (e) {
       if (mounted) {
         _showMessage('Gagal memuat shader GPU: $e');
+      }
+    }
+  }
+
+  Future<void> _loadBytes(Uint8List bytes) async {
+    setState(() => _isLoadingImage = true);
+    try {
+      final decoded = await ImageLoaderService.decodePreview(bytes);
+      if (!mounted) {
+        decoded.dispose();
+        return;
+      }
+      final previous = _previewImage;
+      setState(() {
+        _previewImage = decoded;
+        _sourceBytes = bytes;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
+    } catch (e) {
+      if (mounted) {
+        _showMessage('Gagal memuat foto: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingImage = false);
       }
     }
   }
@@ -219,9 +260,13 @@ class _EditorScreenState extends State<EditorScreen> {
                 params: _styleNotifier.value,
                 options: options,
               );
+              await widget.captureStoreService?.saveCapturedBytes(
+                result.jpegBytes,
+                RecipeCodec.encode(_styleNotifier.value),
+              );
               if (mounted) {
                 _showMessage(
-                  'Tersimpan ke Galeri (${result.width}×${result.height} px)',
+                  'Tersimpan ke Album ToneCam (${result.width}×${result.height} px)',
                 );
               }
             } catch (e) {
@@ -243,29 +288,71 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: ToneCamTheme.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            const SizedBox(height: 8),
-            _buildTopParameterPill(),
-            const SizedBox(height: 8),
-            _buildUtilityBar(),
-            const SizedBox(height: 8),
-            Expanded(child: _buildPhotoArea()),
-            if (_showGrainSlider) ...[
+    return PopScope(
+      canPop: !widget.showBackButton,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && widget.showBackButton) {
+          Navigator.of(context).pop(_styleNotifier.value);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: ToneCamTheme.background,
+        body: SafeArea(
+          child: Column(
+            children: [
               const SizedBox(height: 8),
-              GrainMiniSlider(
-                styleNotifier: _styleNotifier,
-                onChangeEnd: _persistPreferences,
-              ),
+              _buildTopHeader(),
+              const SizedBox(height: 10),
+              _buildUtilityBar(),
+              const SizedBox(height: 8),
+              Expanded(child: _buildPhotoArea()),
+              if (_showGrainSlider) ...[
+                const SizedBox(height: 8),
+                GrainMiniSlider(
+                  styleNotifier: _styleNotifier,
+                  onChangeEnd: _persistPreferences,
+                ),
+              ],
+              const SizedBox(height: 14),
+              _buildBottomControlDeck(),
+              const SizedBox(height: 28),
             ],
-            const SizedBox(height: 12),
-            _buildBottomControlDeck(),
-            const SizedBox(height: 14),
-          ],
+          ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildTopHeader() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (widget.showBackButton) ...[
+            GestureDetector(
+              onTap: () => Navigator.of(context).pop(_styleNotifier.value),
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: ToneCamTheme.surface.withValues(alpha: 0.75),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+                child: const Icon(
+                  Icons.arrow_back_rounded,
+                  size: 19,
+                  color: ToneCamTheme.textPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Flexible(child: _buildTopParameterPill()),
+        ],
       ),
     );
   }
@@ -275,45 +362,42 @@ class _EditorScreenState extends State<EditorScreen> {
       valueListenable: _styleNotifier,
       builder: (context, params, _) {
         final showReset = !params.isDefault;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                decoration: BoxDecoration(
-                  color: ToneCamTheme.surface.withValues(alpha: 0.75),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.10),
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              decoration: BoxDecoration(
+                color: ToneCamTheme.surface.withValues(alpha: 0.75),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.10),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ParamReadout(label: 'TONE', value: params.tone.round()),
+                  const SizedBox(width: 14),
+                  _ParamReadout(label: 'COLOR', value: params.color.round()),
+                  const SizedBox(width: 14),
+                  _ParamReadout(
+                    label: 'PALETTE',
+                    value: params.palette.round(),
                   ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ParamReadout(label: 'TONE', value: params.tone.round()),
-                    const SizedBox(width: 14),
-                    _ParamReadout(label: 'COLOR', value: params.color.round()),
-                    const SizedBox(width: 14),
-                    _ParamReadout(
-                      label: 'PALETTE',
-                      value: params.palette.round(),
+                  const SizedBox(width: 12),
+                  GestureDetector(
+                    onTap: showReset ? _resetAll : null,
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      size: 18,
+                      color: showReset
+                          ? ToneCamTheme.accent
+                          : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
                     ),
-                    const SizedBox(width: 12),
-                    GestureDetector(
-                      onTap: showReset ? _resetAll : null,
-                      child: Icon(
-                        Icons.refresh_rounded,
-                        size: 18,
-                        color: showReset
-                            ? ToneCamTheme.accent
-                            : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -323,8 +407,8 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildUtilityBar() {
-    return SizedBox(
-      height: 32,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 40),
       child: ValueListenableBuilder<StyleParams>(
         valueListenable: _styleNotifier,
         builder: (context, params, _) {
@@ -332,34 +416,25 @@ class _EditorScreenState extends State<EditorScreen> {
             valueListenable: _showGridNotifier,
             builder: (context, showGrid, _) {
               return Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  _UtilityIconButton(
+                  _TopIconButton(
                     icon: Icons.grid_3x3_rounded,
-                    label: 'Grid',
                     active: showGrid,
                     onTap: _toggleGrid,
                   ),
-                  const SizedBox(width: 12),
-                  _UtilityIconButton(
+                  _TopIconButton(
                     icon: Icons.face_retouching_natural_rounded,
-                    label: 'Skin',
                     active: params.skinProtect,
                     onTap: _toggleSkinGuard,
                   ),
-                  const SizedBox(width: 12),
-                  _UtilityIconButton(
+                  _TopIconButton(
                     icon: Icons.grain_rounded,
-                    label: params.grain.round() > 0
-                        ? 'Grain ${params.grain.round()}'
-                        : 'Grain',
                     active: _showGrainSlider || params.grain.round() > 0,
                     onTap: _toggleGrainSlider,
                   ),
-                  const SizedBox(width: 12),
-                  _UtilityIconButton(
+                  _TopIconButton(
                     icon: Icons.tune_rounded,
-                    label: 'Recipe',
                     active: false,
                     onTap: _openRecipeSheet,
                   ),
@@ -376,7 +451,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final image = _previewImage;
     if (image == null) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 22),
         child: Container(
           decoration: BoxDecoration(
             color: ToneCamTheme.surface.withValues(alpha: 0.35),
@@ -430,7 +505,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Column(
         children: [
           Container(
@@ -530,7 +605,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildBottomControlDeck() {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 26),
       child: AnimatedSize(
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
@@ -560,7 +635,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     ],
                   ),
                   _ShutterExportButton(
-                    size: 52,
+                    size: 54,
                     onTap: _openExportSheet,
                   ),
                 ],
@@ -574,7 +649,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     onTap: _pickImage,
                   ),
                   _ShutterExportButton(
-                    size: 68,
+                    size: 70,
                     onTap: _openExportSheet,
                   ),
                   MiniToneColorPad(
@@ -610,16 +685,14 @@ class _ParamReadout extends StatelessWidget {
   }
 }
 
-class _UtilityIconButton extends StatelessWidget {
-  const _UtilityIconButton({
+class _TopIconButton extends StatelessWidget {
+  const _TopIconButton({
     required this.icon,
-    required this.label,
     required this.active,
     required this.onTap,
   });
 
   final IconData icon;
-  final String label;
   final bool active;
   final VoidCallback onTap;
 
@@ -630,31 +703,18 @@ class _UtilityIconButton extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        width: 38,
+        height: 38,
         decoration: BoxDecoration(
-          color: ToneCamTheme.surface.withValues(alpha: 0.65),
-          borderRadius: BorderRadius.circular(999),
+          shape: BoxShape.circle,
+          color: ToneCamTheme.surface.withValues(alpha: 0.72),
           border: Border.all(
             color: active
                 ? ToneCamTheme.accent.withValues(alpha: 0.45)
                 : Colors.white.withValues(alpha: 0.08),
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: color),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
+        child: Icon(icon, size: 21, color: color),
       ),
     );
   }
@@ -674,8 +734,8 @@ class _GalleryCircleButton extends StatelessWidget {
     return GestureDetector(
       onTap: isLoading ? null : onTap,
       child: Container(
-        width: 46,
-        height: 46,
+        width: 48,
+        height: 48,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: ToneCamTheme.surface.withValues(alpha: 0.8),
@@ -693,7 +753,7 @@ class _GalleryCircleButton extends StatelessWidget {
               )
             : const Icon(
                 Icons.photo_library_outlined,
-                size: 20,
+                size: 21,
                 color: ToneCamTheme.textPrimary,
               ),
       ),

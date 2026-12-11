@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart'
         TextStyle;
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/style_params.dart';
+import 'package:tonecam/services/camera_hardware_service.dart';
 import 'package:tonecam/services/image_loader_service.dart';
 import 'package:tonecam/services/shader_service.dart';
 
@@ -159,22 +160,26 @@ class ImageExportService {
     bool flipHorizontal = false,
   }) async {
     await _ensureGalleryPermission();
+    await CameraHardwareService.startBackgroundExport();
+    try {
+      final rendered = await renderToJpegBytes(
+        sourceBytes: sourceBytes,
+        params: params,
+        options: options,
+        flipHorizontal: flipHorizontal,
+      );
 
-    final rendered = await renderToJpegBytes(
-      sourceBytes: sourceBytes,
-      params: params,
-      options: options,
-      flipHorizontal: flipHorizontal,
-    );
+      await Gal.putImageBytes(rendered.jpegBytes, album: toneCamAlbum);
 
-    await Gal.putImageBytes(rendered.jpegBytes, album: toneCamAlbum);
-
-    return ExportResult(
-      width: rendered.width,
-      height: rendered.height,
-      byteSize: rendered.jpegBytes.length,
-      jpegBytes: rendered.jpegBytes,
-    );
+      return ExportResult(
+        width: rendered.width,
+        height: rendered.height,
+        byteSize: rendered.jpegBytes.length,
+        jpegBytes: rendered.jpegBytes,
+      );
+    } finally {
+      await CameraHardwareService.stopBackgroundExport();
+    }
   }
 
   /// Menyiapkan byte foto bersih untuk penyimpanan internal aplikasi tanpa

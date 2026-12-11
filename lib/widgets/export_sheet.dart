@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/services/social_share_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
+import 'package:tonecam/widgets/social_brand_icons.dart';
 
 class ExportSheet extends StatefulWidget {
   const ExportSheet({
@@ -32,7 +33,9 @@ class _ExportSheetState extends State<ExportSheet> {
   @override
   void initState() {
     super.initState();
-    _options = widget.initialOptions;
+    _options = widget.initialOptions.copyWith(
+      aspectRatio: ExportAspectRatio.original,
+    );
   }
 
   bool get _isBusy => _isExporting || _sharingPlatform != null;
@@ -74,6 +77,10 @@ class _ExportSheetState extends State<ExportSheet> {
     final showSocialButtons =
         _options.resolutionMode == ExportResolutionMode.socialSharp &&
             widget.onShareSocial != null;
+    final primaryButtonLabel =
+        _options.resolutionMode == ExportResolutionMode.socialSharp
+            ? 'Simpan ke Galeri (JPEG 95%)'
+            : 'Simpan ke Galeri';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
@@ -149,160 +156,6 @@ class _ExportSheetState extends State<ExportSheet> {
                   ),
               ],
             ),
-            const SizedBox(height: 16),
-            const Text('FRAMING RASIO', style: ToneCamTheme.labelStyle),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                for (final ratio in ExportAspectRatio.values)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: _ChoicePill(
-                        selected: _options.aspectRatio == ratio,
-                        label: ratio.label,
-                        onTap: _isBusy
-                            ? null
-                            : () => setState(() {
-                                  _options =
-                                      _options.copyWith(aspectRatio: ratio);
-                                }),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            if (_options.aspectRatio != ExportAspectRatio.original) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  for (final fitMode in ExportFitMode.values)
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 3),
-                        child: _ChoicePill(
-                          selected: _options.fitMode == fitMode,
-                          label: fitMode.label,
-                          onTap: _isBusy
-                              ? null
-                              : () => setState(() {
-                                    _options =
-                                        _options.copyWith(fitMode: fitMode);
-                                  }),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              decoration: BoxDecoration(
-                color: ToneCamTheme.background.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.08),
-                ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Bingkai Putih Minimalis',
-                        style: TextStyle(
-                          color: ToneCamTheme.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        'Margin putih bersih ~6% di tepi foto',
-                        style: TextStyle(
-                          color: ToneCamTheme.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Switch(
-                    value: _options.whiteBorder,
-                    thumbColor: WidgetStateProperty.resolveWith((states) {
-                      return states.contains(WidgetState.selected)
-                          ? ToneCamTheme.background
-                          : Colors.white;
-                    }),
-                    trackColor: WidgetStateProperty.resolveWith((states) {
-                      return states.contains(WidgetState.selected)
-                          ? ToneCamTheme.accent
-                          : Colors.white.withValues(alpha: 0.18);
-                    }),
-                    onChanged: _isBusy
-                        ? null
-                        : (val) => setState(() {
-                              _options = _options.copyWith(whiteBorder: val);
-                            }),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              decoration: BoxDecoration(
-                color: ToneCamTheme.background.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.08),
-                ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Watermark Minimalis',
-                        style: TextStyle(
-                          color: ToneCamTheme.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        'Stempel halus ala BeReal / Locket',
-                        style: TextStyle(
-                          color: ToneCamTheme.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Switch(
-                    value: _options.watermark,
-                    thumbColor: WidgetStateProperty.resolveWith((states) {
-                      return states.contains(WidgetState.selected)
-                          ? ToneCamTheme.background
-                          : Colors.white;
-                    }),
-                    trackColor: WidgetStateProperty.resolveWith((states) {
-                      return states.contains(WidgetState.selected)
-                          ? ToneCamTheme.accent
-                          : Colors.white.withValues(alpha: 0.18);
-                    }),
-                    onChanged: _isBusy
-                        ? null
-                        : (val) => setState(() {
-                              _options = _options.copyWith(watermark: val);
-                            }),
-                  ),
-                ],
-              ),
-            ),
             if (showSocialButtons) ...[
               const SizedBox(height: 16),
               const Text(
@@ -314,7 +167,6 @@ class _ExportSheetState extends State<ExportSheet> {
                 children: [
                   _SocialShareButton(
                     platform: SocialPlatform.instagram,
-                    icon: Icons.camera_alt_outlined,
                     isLoading: _sharingPlatform == SocialPlatform.instagram,
                     onTap: _isBusy
                         ? null
@@ -323,7 +175,6 @@ class _ExportSheetState extends State<ExportSheet> {
                   const SizedBox(width: 8),
                   _SocialShareButton(
                     platform: SocialPlatform.threads,
-                    icon: Icons.alternate_email_rounded,
                     isLoading: _sharingPlatform == SocialPlatform.threads,
                     onTap: _isBusy
                         ? null
@@ -332,7 +183,6 @@ class _ExportSheetState extends State<ExportSheet> {
                   const SizedBox(width: 8),
                   _SocialShareButton(
                     platform: SocialPlatform.tiktok,
-                    icon: Icons.music_note_rounded,
                     isLoading: _sharingPlatform == SocialPlatform.tiktok,
                     onTap: _isBusy
                         ? null
@@ -361,10 +211,12 @@ class _ExportSheetState extends State<ExportSheet> {
                         color: ToneCamTheme.background,
                       ),
                     )
-                  : const Text(
-                      'Simpan ke Galeri (JPEG 95%)',
-                      style:
-                          TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  : Text(
+                      primaryButtonLabel,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
             ),
           ],
@@ -377,13 +229,11 @@ class _ExportSheetState extends State<ExportSheet> {
 class _SocialShareButton extends StatelessWidget {
   const _SocialShareButton({
     required this.platform,
-    required this.icon,
     required this.isLoading,
     required this.onTap,
   });
 
   final SocialPlatform platform;
-  final IconData icon;
   final bool isLoading;
   final VoidCallback? onTap;
 
@@ -414,7 +264,11 @@ class _SocialShareButton extends StatelessWidget {
                   ),
                 )
               else
-                Icon(icon, size: 16, color: ToneCamTheme.accent),
+                SocialBrandIcon(
+                  platform: platform,
+                  size: 16,
+                  color: ToneCamTheme.accent,
+                ),
               const SizedBox(width: 6),
               Text(
                 platform.label,
@@ -482,48 +336,6 @@ class _OptionCard extends StatelessWidget {
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ChoicePill extends StatelessWidget {
-  const _ChoicePill({
-    required this.selected,
-    required this.label,
-    required this.onTap,
-  });
-
-  final bool selected;
-  final String label;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected
-              ? ToneCamTheme.accent
-              : ToneCamTheme.background.withValues(alpha: 0.45),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: selected
-                ? ToneCamTheme.accent
-                : Colors.white.withValues(alpha: 0.10),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? ToneCamTheme.background : ToneCamTheme.textPrimary,
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-          ),
         ),
       ),
     );

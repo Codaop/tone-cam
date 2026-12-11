@@ -27,14 +27,13 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Bootstrap Android Gradle wrapper & launcher icons
+      - name: Bootstrap Android Gradle wrapper
         run: |
           flutter create --platforms=android --org com.tonecam --project-name tonecam /tmp/flutter_tpl
           mkdir -p android/gradle/wrapper android/app/src/main/res
           cp -n /tmp/flutter_tpl/android/gradlew android/gradlew
           cp -n /tmp/flutter_tpl/android/gradlew.bat android/gradlew.bat
           cp -n /tmp/flutter_tpl/android/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
-          cp -rn /tmp/flutter_tpl/android/app/src/main/res/mipmap-* android/app/src/main/res/
           chmod +x android/gradlew
 
       - name: Install dependencies

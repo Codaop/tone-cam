@@ -6,6 +6,7 @@ import 'package:tonecam/screens/camera_screen.dart';
 import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/preferences_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
+import 'package:tonecam/widgets/splash_loading_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -56,11 +57,13 @@ class ToneCamApp extends StatelessWidget {
       title: 'ToneCam',
       debugShowCheckedModeBanner: false,
       theme: ToneCamTheme.darkTheme,
-      home: CameraScreen(
-        preferencesService: preferencesService,
-        captureStoreService: captureStoreService,
-        initialPreferences: initialPreferences,
-        initialSavedRecipes: initialSavedRecipes,
+      home: SplashGate(
+        child: CameraScreen(
+          preferencesService: preferencesService,
+          captureStoreService: captureStoreService,
+          initialPreferences: initialPreferences,
+          initialSavedRecipes: initialSavedRecipes,
+        ),
       ),
     );
   }

@@ -72,10 +72,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   double _currentMinZoom = 1.0;
   double _currentMaxZoom = 1.0;
   List<ZoomStop> _zoomStops = const <ZoomStop>[
-    ZoomStop(label: '1x', zoomLevel: 1.0),
+    ZoomStop(label: '1x', zoomLevel: 1.0, isMainLens: true),
   ];
   String _activeZoomLabel = '1x';
+  double _currentZoomLevel = 1.0;
   double? _pendingZoomLevel;
+  int _mainFocalIndex = 0;
 
   bool _isInitializingCamera = false;
   bool _isTakingPicture = false;
@@ -147,8 +149,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.inactive) {
+      unawaited(CameraHardwareService.restoreScreenBrightness());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
       unawaited(CameraHardwareService.restoreScreenBrightness());
       _cancelCountdown();
       _disposeController();
@@ -284,14 +289,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         isFrontCamera: _isFrontCamera,
       );
 
-      final pendingZoom = _pendingZoomLevel;
+      final desiredZoom =
+          (_pendingZoomLevel ?? _currentZoomLevel).clamp(minZoom, maxZoom);
       _pendingZoomLevel = null;
-      if (pendingZoom != null) {
-        try {
-          await nextController.setZoomLevel(
-            pendingZoom.clamp(minZoom, maxZoom),
-          );
-        } catch (_) {}
+      var appliedZoom = desiredZoom;
+      try {
+        await nextController.setZoomLevel(desiredZoom);
+      } catch (_) {
+        appliedZoom = minZoom <= 1.0 && 1.0 <= maxZoom ? 1.0 : minZoom;
       }
 
       if (!mounted) {
@@ -307,9 +312,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         _currentEv = 0.0;
         _currentMinZoom = minZoom;
         _currentMaxZoom = maxZoom;
+        _currentZoomLevel = appliedZoom;
         _zoomStops = stops;
         if (!stops.any((s) => s.label == _activeZoomLabel)) {
           _activeZoomLabel = '1x';
+          _mainFocalIndex = 0;
         }
         _cameraError = null;
       });
@@ -364,6 +371,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _activeBackIndex = 0;
       _activeFrontIndex = 0;
       _activeZoomLabel = '1x';
+      _currentZoomLevel = 1.0;
+      _mainFocalIndex = 0;
       _showFocusOverlay = false;
       if (_isFrontCamera && _flashMode != FlashMode.off) {
         _flashMode = FlashMode.always;
@@ -381,13 +390,36 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     HapticFeedback.selectionClick();
     final targetIndex = stop.physicalBackIndex ?? 0;
 
+    final int nextMainFocalIndex;
+    final double targetZoom;
+    String? focalBadge;
+
+    if (!_isFrontCamera && stop.isMainLens) {
+      final alreadyOnMain =
+          _activeZoomLabel == stop.label && _activeBackIndex == targetIndex;
+      if (alreadyOnMain && _currentMaxZoom >= 1.5) {
+        nextMainFocalIndex = (_mainFocalIndex + 1) % kMainLensFocalSteps.length;
+      } else {
+        nextMainFocalIndex = 0;
+      }
+      final focal = kMainLensFocalSteps[nextMainFocalIndex];
+      targetZoom = focal.zoomLevel;
+      focalBadge =
+          '${focal.focalLabel} · ${focal.zoomLevel == 1.0 ? '1x' : '${focal.zoomLevel}x'}';
+    } else {
+      nextMainFocalIndex = 0;
+      targetZoom = stop.zoomLevel;
+    }
+
     if (_isFrontCamera &&
         targetIndex != _activeFrontIndex &&
         targetIndex < _frontCameras.length) {
       setState(() {
         _activeFrontIndex = targetIndex;
         _activeZoomLabel = stop.label;
-        _pendingZoomLevel = stop.zoomLevel;
+        _currentZoomLevel = targetZoom;
+        _pendingZoomLevel = targetZoom;
+        _mainFocalIndex = nextMainFocalIndex;
         _showFocusOverlay = false;
       });
       await _disposeController();
@@ -401,7 +433,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       setState(() {
         _activeBackIndex = targetIndex;
         _activeZoomLabel = stop.label;
-        _pendingZoomLevel = stop.zoomLevel;
+        _currentZoomLevel = targetZoom;
+        _pendingZoomLevel = targetZoom;
+        _mainFocalIndex = nextMainFocalIndex;
         _showFocusOverlay = false;
       });
       await _disposeController();
@@ -410,10 +444,16 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
 
     try {
-      await controller.setZoomLevel(
-        stop.zoomLevel.clamp(_currentMinZoom, _currentMaxZoom),
-      );
-      setState(() => _activeZoomLabel = stop.label);
+      final clampedZoom = targetZoom.clamp(_currentMinZoom, _currentMaxZoom);
+      await controller.setZoomLevel(clampedZoom);
+      setState(() {
+        _activeZoomLabel = stop.label;
+        _currentZoomLevel = clampedZoom;
+        _mainFocalIndex = nextMainFocalIndex;
+      });
+      if (focalBadge != null) {
+        _showTransientBadge(focalBadge);
+      }
     } catch (_) {}
   }
 
@@ -1236,7 +1276,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
               ),
             if (!_isReviewing &&
                 _countdownRemaining == 0 &&
-                _zoomStops.length > 1)
+                (_zoomStops.length > 1 ||
+                    (!_isFrontCamera && _currentMaxZoom >= 1.5)))
               Positioned(
                 left: 0,
                 right: 0,
@@ -1260,31 +1301,42 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                         for (final stop in _zoomStops)
                           GestureDetector(
                             onTap: () => _selectZoomStop(stop),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.rectangle,
-                                borderRadius: BorderRadius.circular(999),
-                                color: _activeZoomLabel == stop.label
-                                    ? ToneCamTheme.accent
-                                    : Colors.transparent,
-                              ),
-                              child: Text(
-                                stop.label,
-                                style: TextStyle(
-                                  color: _activeZoomLabel == stop.label
-                                      ? ToneCamTheme.background
-                                      : ToneCamTheme.textPrimary,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
+                            child: Builder(
+                              builder: (context) {
+                                final isSelected = _activeZoomLabel == stop.label;
+                                final displayLabel = (!_isFrontCamera &&
+                                        stop.isMainLens &&
+                                        isSelected)
+                                    ? kMainLensFocalSteps[_mainFocalIndex]
+                                        .pillLabel
+                                    : stop.label;
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.rectangle,
+                                    borderRadius: BorderRadius.circular(999),
+                                    color: isSelected
+                                        ? ToneCamTheme.accent
+                                        : Colors.transparent,
+                                  ),
+                                  child: Text(
+                                    displayLabel,
+                                    style: TextStyle(
+                                      color: isSelected
+                                          ? ToneCamTheme.background
+                                          : ToneCamTheme.textPrimary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
                       ],

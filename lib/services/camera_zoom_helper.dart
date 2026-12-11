@@ -6,11 +6,13 @@ class ZoomStop {
     required this.label,
     required this.zoomLevel,
     this.physicalBackIndex,
+    this.isMainLens = false,
   });
 
   final String label;
   final double zoomLevel;
   final int? physicalBackIndex;
+  final bool isMainLens;
 
   @override
   bool operator ==(Object other) {
@@ -18,14 +20,35 @@ class ZoomStop {
     return other is ZoomStop &&
         other.label == label &&
         other.zoomLevel == zoomLevel &&
-        other.physicalBackIndex == physicalBackIndex;
+        other.physicalBackIndex == physicalBackIndex &&
+        other.isMainLens == isMainLens;
   }
 
   @override
-  int get hashCode => Object.hash(label, zoomLevel, physicalBackIndex);
+  int get hashCode =>
+      Object.hash(label, zoomLevel, physicalBackIndex, isMainLens);
 }
 
-/// Menghasilkan variasi tombol zoom berdasarkan lensa fisik dan rentang zoom kamera.
+@immutable
+class MainLensFocalStop {
+  const MainLensFocalStop({
+    required this.pillLabel,
+    required this.focalLabel,
+    required this.zoomLevel,
+  });
+
+  final String pillLabel;
+  final String focalLabel;
+  final double zoomLevel;
+}
+
+const List<MainLensFocalStop> kMainLensFocalSteps = <MainLensFocalStop>[
+  MainLensFocalStop(pillLabel: '1x', focalLabel: '24mm', zoomLevel: 1.0),
+  MainLensFocalStop(pillLabel: '28mm', focalLabel: '28mm', zoomLevel: 1.2),
+  MainLensFocalStop(pillLabel: '35mm', focalLabel: '35mm', zoomLevel: 1.5),
+];
+
+/// Menghasilkan variasi tombol zoom berdasarkan lensa fisik dan rentang zoom logis kamera.
 List<ZoomStop> buildZoomStops({
   required double minZoom,
   required double maxZoom,
@@ -42,7 +65,12 @@ List<ZoomStop> buildZoomStops({
         minZoom < 0.85
             ? ZoomStop(label: wideLabel, zoomLevel: minZoom, physicalBackIndex: 0)
             : const ZoomStop(label: '0.6x', zoomLevel: 1.0, physicalBackIndex: 1),
-        const ZoomStop(label: '1x', zoomLevel: 1.0, physicalBackIndex: 0),
+        const ZoomStop(
+          label: '1x',
+          zoomLevel: 1.0,
+          physicalBackIndex: 0,
+          isMainLens: true,
+        ),
       ];
       if (maxZoom >= 2.0) {
         stops.add(
@@ -55,20 +83,26 @@ List<ZoomStop> buildZoomStops({
     if (minZoom < 0.85) {
       return <ZoomStop>[
         ZoomStop(label: wideLabel, zoomLevel: minZoom),
-        const ZoomStop(label: '1x', zoomLevel: 1.0),
+        const ZoomStop(label: '1x', zoomLevel: 1.0, isMainLens: true),
       ];
     }
     return const <ZoomStop>[
-      ZoomStop(label: '1x', zoomLevel: 1.0),
+      ZoomStop(label: '1x', zoomLevel: 1.0, isMainLens: true),
     ];
   }
 
-  if (backCameraCount > 1) {
+  final hasLogicalMultiLens = minZoom < 0.85 && maxZoom >= 2.0;
+  if (backCameraCount > 1 || hasLogicalMultiLens) {
     final stops = <ZoomStop>[
       minZoom < 0.85
           ? ZoomStop(label: wideLabel, zoomLevel: minZoom, physicalBackIndex: 0)
           : const ZoomStop(label: '0.6x', zoomLevel: 1.0, physicalBackIndex: 1),
-      const ZoomStop(label: '1x', zoomLevel: 1.0, physicalBackIndex: 0),
+      const ZoomStop(
+        label: '1x',
+        zoomLevel: 1.0,
+        physicalBackIndex: 0,
+        isMainLens: true,
+      ),
     ];
 
     if (maxZoom >= 2.0) {
@@ -100,18 +134,33 @@ List<ZoomStop> buildZoomStops({
   if (minZoom < 0.85) {
     return <ZoomStop>[
       ZoomStop(label: wideLabel, zoomLevel: minZoom, physicalBackIndex: 0),
-      const ZoomStop(label: '1x', zoomLevel: 1.0, physicalBackIndex: 0),
+      const ZoomStop(
+        label: '1x',
+        zoomLevel: 1.0,
+        physicalBackIndex: 0,
+        isMainLens: true,
+      ),
     ];
   }
 
   if (maxZoom >= 2.0) {
     return const <ZoomStop>[
-      ZoomStop(label: '1x', zoomLevel: 1.0, physicalBackIndex: 0),
+      ZoomStop(
+        label: '1x',
+        zoomLevel: 1.0,
+        physicalBackIndex: 0,
+        isMainLens: true,
+      ),
       ZoomStop(label: '2x', zoomLevel: 2.0, physicalBackIndex: 0),
     ];
   }
 
   return const <ZoomStop>[
-    ZoomStop(label: '1x', zoomLevel: 1.0, physicalBackIndex: 0),
+    ZoomStop(
+      label: '1x',
+      zoomLevel: 1.0,
+      physicalBackIndex: 0,
+      isMainLens: true,
+    ),
   ];
 }

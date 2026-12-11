@@ -7,6 +7,7 @@ import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/services/camera_zoom_helper.dart';
 import 'package:tonecam/services/mood_color_matrix.dart';
+import 'package:tonecam/theme/tonecam_theme.dart';
 
 void main() {
   group('buildMoodColorMatrix', () {
@@ -52,14 +53,37 @@ void main() {
       expect(stops.first.zoomLevel, 0.6);
     });
 
-    test('returns only wide + 1x on single lens supporting 0.5x/0.6x', () {
+    test('supports logical multi-lens back camera even when backCameraCount is 1', () {
+      final stops = buildZoomStops(
+        minZoom: 0.6,
+        maxZoom: 10.0,
+        backCameraCount: 1,
+        isFrontCamera: false,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['0.6x', '1x', '2x', '3x', '5x']);
+      expect(stops[1].isMainLens, isTrue);
+      expect(stops.first.isMainLens, isFalse);
+
+      expect(kMainLensFocalSteps.length, 3);
+      expect(
+        kMainLensFocalSteps.map((s) => s.focalLabel).toList(),
+        const <String>['24mm', '28mm', '35mm'],
+      );
+      expect(
+        kMainLensFocalSteps.map((s) => s.zoomLevel).toList(),
+        const <double>[1.0, 1.2, 1.5],
+      );
+    });
+
+    test('returns only wide + 1x on single lens supporting only 0.5x/0.6x', () {
       final stops06 = buildZoomStops(
         minZoom: 0.6,
-        maxZoom: 8.0,
+        maxZoom: 1.5,
         backCameraCount: 1,
         isFrontCamera: false,
       );
       expect(stops06.map((s) => s.label).toList(), <String>['0.6x', '1x']);
+      expect(stops06[1].isMainLens, isTrue);
 
       final stops05Front = buildZoomStops(
         minZoom: 0.5,
@@ -69,6 +93,13 @@ void main() {
         isFrontCamera: true,
       );
       expect(stops05Front.map((s) => s.label).toList(), <String>['0.5x', '1x']);
+    });
+
+    test('provides distinct pad palettes for all 6 ToneMood presets', () {
+      final palettes = ToneMood.values.map(ToneCamTheme.padPaletteForMood).toList();
+      expect(palettes.length, 6);
+      expect(palettes.map((p) => p.rightTint).toSet().length, 6);
+      expect(palettes.map((p) => p.topColor).toSet().length, 6);
     });
 
     test('uses extra physical back lenses when minZoom >= 0.85', () {

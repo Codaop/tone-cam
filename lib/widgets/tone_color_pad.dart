@@ -23,40 +23,45 @@ class MiniToneColorPad extends StatelessWidget {
           final normX = (params.color / 100.0).clamp(-1.0, 1.0);
           final normY = (-params.tone / 100.0).clamp(-1.0, 1.0);
           final isOffCenter = params.tone.round() != 0 || params.color.round() != 0;
+          final palette = ToneCamTheme.padPaletteForMood(params.mood);
 
-          return Container(
+          return AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOut,
             width: 46,
             height: 46,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isOffCenter
-                    ? ToneCamTheme.accent.withValues(alpha: 0.85)
-                    : Colors.white.withValues(alpha: 0.25),
+                    ? palette.accentColor.withValues(alpha: 0.90)
+                    : palette.accentColor.withValues(alpha: 0.42),
                 width: 1.2,
               ),
-              gradient: const LinearGradient(
+              gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  Color(0xFF4B4E56),
-                  Color(0xFF2B2D33),
-                  Color(0xFF141218),
+                  palette.topColor,
+                  palette.midColor,
+                  palette.bottomColor,
                 ],
               ),
             ),
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: DecoratedBox(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOut,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(11),
                       gradient: LinearGradient(
                         begin: Alignment.centerLeft,
                         end: Alignment.centerRight,
                         colors: [
-                          Colors.white.withValues(alpha: 0.08),
-                          ToneCamTheme.accent.withValues(alpha: 0.16),
+                          palette.leftTint,
+                          palette.rightTint,
                         ],
                       ),
                     ),
@@ -69,7 +74,7 @@ class MiniToneColorPad extends StatelessWidget {
                     height: 8,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: isOffCenter ? ToneCamTheme.accent : Colors.white,
+                      color: isOffCenter ? palette.accentColor : Colors.white,
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.45),
@@ -168,65 +173,72 @@ class _ToneColorPadState extends State<ToneColorPad> {
       onPanEnd: (_) => widget.onChangeEnd(),
       onPanCancel: widget.onChangeEnd,
       onDoubleTap: _handleDoubleTap,
-      child: Container(
-        width: _padSize,
-        height: _padSize,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.22),
-            width: 1.2,
-          ),
-          gradient: const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color(0xFF4E525C),
-              Color(0xFF282A30),
-              Color(0xFF101014),
-            ],
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.55),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
+      child: ValueListenableBuilder<StyleParams>(
+        valueListenable: widget.styleNotifier,
+        builder: (context, params, _) {
+          final palette = ToneCamTheme.padPaletteForMood(params.mood);
+          final activeSpan = _padSize - (_innerPadding * 2);
+          final dx = _innerPadding +
+              ((params.color + 100.0) / 200.0).clamp(0.0, 1.0) * activeSpan;
+          final dy = _innerPadding +
+              ((100.0 - params.tone) / 200.0).clamp(0.0, 1.0) * activeSpan;
+          final isOffCenter =
+              params.tone.round() != 0 || params.color.round() != 0;
+
+          return AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOut,
+            width: _padSize,
+            height: _padSize,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: palette.accentColor.withValues(
+                  alpha: isOffCenter ? 0.55 : 0.28,
+                ),
+                width: 1.2,
+              ),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  palette.topColor,
+                  palette.midColor,
+                  palette.bottomColor,
+                ],
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
             ),
-          ],
-        ),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(17),
-                  gradient: LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    colors: [
-                      Colors.white.withValues(alpha: 0.06),
-                      Colors.transparent,
-                      ToneCamTheme.accent.withValues(alpha: 0.18),
-                    ],
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOut,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(17),
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          palette.leftTint,
+                          Colors.transparent,
+                          palette.rightTint,
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-            Positioned.fill(
-              child: CustomPaint(painter: _DotMatrixPainter()),
-            ),
-            ValueListenableBuilder<StyleParams>(
-              valueListenable: widget.styleNotifier,
-              builder: (context, params, _) {
-                final activeSpan = _padSize - (_innerPadding * 2);
-                final dx = _innerPadding +
-                    ((params.color + 100.0) / 200.0).clamp(0.0, 1.0) * activeSpan;
-                final dy = _innerPadding +
-                    ((100.0 - params.tone) / 200.0).clamp(0.0, 1.0) * activeSpan;
-                final isOffCenter =
-                    params.tone.round() != 0 || params.color.round() != 0;
-
-                return Positioned(
+                Positioned.fill(
+                  child: CustomPaint(painter: _DotMatrixPainter()),
+                ),
+                Positioned(
                   left: dx - 9,
                   top: dy - 9,
                   child: Container(
@@ -237,7 +249,7 @@ class _ToneColorPadState extends State<ToneColorPad> {
                       color: Colors.white,
                       border: Border.all(
                         color: isOffCenter
-                            ? ToneCamTheme.accent
+                            ? palette.accentColor
                             : Colors.black.withValues(alpha: 0.4),
                         width: isOffCenter ? 2.2 : 1.0,
                       ),
@@ -249,11 +261,11 @@ class _ToneColorPadState extends State<ToneColorPad> {
                       ],
                     ),
                   ),
-                );
-              },
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

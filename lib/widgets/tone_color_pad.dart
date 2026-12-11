@@ -93,12 +93,10 @@ class ToneColorPad extends StatefulWidget {
     super.key,
     required this.styleNotifier,
     required this.onChangeEnd,
-    required this.onCollapse,
   });
 
   final ValueNotifier<StyleParams> styleNotifier;
   final VoidCallback onChangeEnd;
-  final VoidCallback onCollapse;
 
   @override
   State<ToneColorPad> createState() => _ToneColorPadState();
@@ -253,27 +251,6 @@ class _ToneColorPadState extends State<ToneColorPad> {
                   ),
                 );
               },
-            ),
-            Positioned(
-              top: 4,
-              right: 4,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onCollapse,
-                child: Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.black.withValues(alpha: 0.45),
-                  ),
-                  child: const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: Colors.white70,
-                  ),
-                ),
-              ),
             ),
           ],
         ),

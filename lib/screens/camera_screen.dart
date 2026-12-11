@@ -11,10 +11,12 @@ import 'package:tonecam/models/saved_recipe.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/screens/editor_screen.dart';
 import 'package:tonecam/screens/gallery_screen.dart';
+import 'package:tonecam/services/camera_hardware_service.dart';
 import 'package:tonecam/services/camera_zoom_helper.dart';
 import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/image_export_service.dart';
 import 'package:tonecam/services/image_loader_service.dart';
+import 'package:tonecam/services/mood_color_matrix.dart';
 import 'package:tonecam/services/preferences_service.dart';
 import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/services/shader_service.dart';
@@ -58,12 +60,15 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   List<CameraDescription> _frontCameras = <CameraDescription>[];
   bool _isFrontCamera = false;
   int _activeBackIndex = 0;
+  int _activeFrontIndex = 0;
 
   CameraController? _controller;
   FlashMode _flashMode = FlashMode.off;
 
   double _primaryBackMinZoom = 1.0;
   double _primaryBackMaxZoom = 1.0;
+  double _primaryFrontMinZoom = 1.0;
+  double _primaryFrontMaxZoom = 1.0;
   double _currentMinZoom = 1.0;
   double _currentMaxZoom = 1.0;
   List<ZoomStop> _zoomStops = const <ZoomStop>[
@@ -75,10 +80,13 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _isInitializingCamera = false;
   bool _isTakingPicture = false;
   bool _showShutterBlink = false;
+  bool _showFrontFlashOverlay = false;
   String? _cameraError;
 
   bool _isPadExpanded = false;
   bool _showGrainSlider = false;
+  final GlobalKey _padAreaKey = GlobalKey();
+  Offset? _outsideTapStart;
 
   // Countdown shutter timer state
   Timer? _countdownTimer;
@@ -123,6 +131,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(CameraHardwareService.restoreScreenBrightness());
     _reviewTimer?.cancel();
     _countdownTimer?.cancel();
     _focusTimer?.cancel();
@@ -139,6 +148,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
+      unawaited(CameraHardwareService.restoreScreenBrightness());
       _cancelCountdown();
       _disposeController();
     } else if (state == AppLifecycleState.resumed) {
@@ -222,7 +232,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
       final CameraDescription description;
       if (_isFrontCamera && _frontCameras.isNotEmpty) {
-        description = _frontCameras.first;
+        if (_activeFrontIndex >= _frontCameras.length) {
+          _activeFrontIndex = 0;
+        }
+        description = _frontCameras[_activeFrontIndex];
       } else {
         if (_activeBackIndex >= _backCameras.length) {
           _activeBackIndex = 0;
@@ -232,10 +245,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
       final nextController = await _createInitializedController(description);
 
-      try {
-        await nextController.setFlashMode(_flashMode);
-      } catch (_) {
-        _flashMode = FlashMode.off;
+      if (!_isFrontCamera) {
+        try {
+          await nextController.setFlashMode(_flashMode);
+        } catch (_) {
+          _flashMode = FlashMode.off;
+        }
       }
 
       var minEv = -2.0;
@@ -252,15 +267,19 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         maxZoom = await nextController.getMaxZoomLevel();
       } catch (_) {}
 
-      if (!_isFrontCamera && _activeBackIndex == 0) {
+      if (_isFrontCamera && _activeFrontIndex == 0) {
+        _primaryFrontMinZoom = minZoom;
+        _primaryFrontMaxZoom = maxZoom;
+      } else if (!_isFrontCamera && _activeBackIndex == 0) {
         _primaryBackMinZoom = minZoom;
         _primaryBackMaxZoom = maxZoom;
       }
 
       final stops = buildZoomStops(
-        minZoom: _isFrontCamera ? minZoom : _primaryBackMinZoom,
-        maxZoom: _isFrontCamera ? maxZoom : _primaryBackMaxZoom,
+        minZoom: _isFrontCamera ? _primaryFrontMinZoom : _primaryBackMinZoom,
+        maxZoom: _isFrontCamera ? _primaryFrontMaxZoom : _primaryBackMaxZoom,
         backCameraCount: _backCameras.length,
+        frontCameraCount: _frontCameras.length,
         isFrontCamera: _isFrontCamera,
       );
 
@@ -341,8 +360,13 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     HapticFeedback.lightImpact();
     setState(() {
       _isFrontCamera = !_isFrontCamera;
+      _activeBackIndex = 0;
+      _activeFrontIndex = 0;
       _activeZoomLabel = '1x';
       _showFocusOverlay = false;
+      if (_isFrontCamera && _flashMode != FlashMode.off) {
+        _flashMode = FlashMode.always;
+      }
     });
     await _disposeController();
     await _initCameraSession();
@@ -354,11 +378,27 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (controller == null || !controller.value.isInitialized) return;
 
     HapticFeedback.selectionClick();
-    final targetBackIndex = stop.physicalBackIndex ?? 0;
+    final targetIndex = stop.physicalBackIndex ?? 0;
 
-    if (!_isFrontCamera && targetBackIndex != _activeBackIndex) {
+    if (_isFrontCamera &&
+        targetIndex != _activeFrontIndex &&
+        targetIndex < _frontCameras.length) {
       setState(() {
-        _activeBackIndex = targetBackIndex;
+        _activeFrontIndex = targetIndex;
+        _activeZoomLabel = stop.label;
+        _pendingZoomLevel = stop.zoomLevel;
+        _showFocusOverlay = false;
+      });
+      await _disposeController();
+      await _initCameraSession();
+      return;
+    }
+
+    if (!_isFrontCamera &&
+        targetIndex != _activeBackIndex &&
+        targetIndex < _backCameras.length) {
+      setState(() {
+        _activeBackIndex = targetIndex;
         _activeZoomLabel = stop.label;
         _pendingZoomLevel = stop.zoomLevel;
         _showFocusOverlay = false;
@@ -378,6 +418,16 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   Future<void> _cycleFlashMode() async {
     HapticFeedback.selectionClick();
+    if (_isFrontCamera) {
+      final nextMode =
+          _flashMode == FlashMode.off ? FlashMode.always : FlashMode.off;
+      setState(() => _flashMode = nextMode);
+      _showTransientBadge(
+        nextMode == FlashMode.off ? 'FLASH OFF' : 'SCREEN FLASH ON',
+      );
+      return;
+    }
+
     final nextMode = switch (_flashMode) {
       FlashMode.off => FlashMode.auto,
       FlashMode.auto => FlashMode.always,
@@ -436,16 +486,34 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     _showTransientBadge(nextSec == 0 ? 'TIMER OFF' : 'TIMER ${nextSec}S');
   }
 
-  void _resetAll() {
-    HapticFeedback.selectionClick();
-    _styleNotifier.value = StyleParams.defaults;
-    _persistPreferences();
-  }
-
   void _togglePadExpanded(bool expand) {
     if (_isPadExpanded == expand) return;
     HapticFeedback.lightImpact();
     setState(() => _isPadExpanded = expand);
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (!_isPadExpanded) {
+      _outsideTapStart = null;
+      return;
+    }
+    final box = _padAreaKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      _outsideTapStart = null;
+      return;
+    }
+    final origin = box.localToGlobal(Offset.zero);
+    final rect = origin & box.size;
+    _outsideTapStart = rect.contains(event.position) ? null : event.position;
+  }
+
+  void _handlePointerUp(PointerUpEvent event) {
+    final start = _outsideTapStart;
+    _outsideTapStart = null;
+    if (start == null || !_isPadExpanded) return;
+    if ((event.position - start).distance < 18.0) {
+      _togglePadExpanded(false);
+    }
   }
 
   void _stepMood(int delta) {
@@ -565,12 +633,28 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     setState(() => _isTakingPicture = true);
     HapticFeedback.lightImpact();
 
+    final useFrontScreenFlash = _isFrontCamera && _flashMode != FlashMode.off;
+
     try {
-      // Biarkan flash & capture berjalan sinkron di CameraX, baru picu blink saat shutter selesai.
+      if (useFrontScreenFlash) {
+        setState(() => _showFrontFlashOverlay = true);
+        await CameraHardwareService.setScreenBrightness(1.0);
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+      }
+
+      // Biarkan flash & capture berjalan sinkron di CameraX, baru picu blink & suara shutter.
       final xFile = await controller.takePicture();
+
+      if (useFrontScreenFlash) {
+        if (mounted) {
+          setState(() => _showFrontFlashOverlay = false);
+        }
+        unawaited(CameraHardwareService.restoreScreenBrightness());
+      }
 
       if (mounted) {
         HapticFeedback.mediumImpact();
+        unawaited(CameraHardwareService.playShutterSound());
         setState(() => _showShutterBlink = true);
         Timer(const Duration(milliseconds: 80), () {
           if (mounted) {
@@ -616,6 +700,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         _showTransientBadge('GAGAL MEMOTRET');
       }
     } finally {
+      if (useFrontScreenFlash) {
+        unawaited(CameraHardwareService.restoreScreenBrightness());
+        if (mounted && _showFrontFlashOverlay) {
+          setState(() => _showFrontFlashOverlay = false);
+        }
+      }
       if (mounted) {
         setState(() => _isTakingPicture = false);
       }
@@ -677,15 +767,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     required bool flipHorizontal,
   }) async {
     try {
-      final result = await ImageExportService.saveCapturedPhotoToGallery(
+      final appBytes = await ImageExportService.prepareAppCaptureBytes(
         rawBytes: rawBytes,
-        params: params,
-        applyStyle: true,
         flipHorizontal: flipHorizontal,
-        watermark: _prefs.enableWatermark,
       );
       final entry = await widget.captureStoreService.saveCapturedBytes(
-        result.editableBytes,
+        appBytes,
         RecipeCodec.encode(params),
       );
       if (mounted) {
@@ -693,7 +780,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       }
     } catch (_) {
       if (mounted) {
-        _showTransientBadge('GAGAL SIMPAN KE GALERI');
+        _showTransientBadge('GAGAL MENYIMPAN FOTO');
       }
     }
   }
@@ -759,116 +846,76 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: ToneCamTheme.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            const SizedBox(height: 8),
-            _buildTopHeader(),
-            const SizedBox(height: 10),
-            _buildIconUtilityBar(),
-            const SizedBox(height: 8),
-            Expanded(child: _buildViewfinderSection()),
-            if (_showGrainSlider) ...[
-              const SizedBox(height: 8),
-              GrainMiniSlider(
-                styleNotifier: _styleNotifier,
-                onChangeEnd: _persistPreferences,
+    final shouldInterceptBack =
+        _isReviewing || _countdownRemaining > 0 || _isPadExpanded;
+    return PopScope(
+      canPop: !shouldInterceptBack,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_isReviewing) {
+          _dismissReview();
+        } else if (_countdownRemaining > 0) {
+          _cancelCountdown();
+        } else if (_isPadExpanded) {
+          _togglePadExpanded(false);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: ToneCamTheme.background,
+        body: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _handlePointerDown,
+          onPointerUp: _handlePointerUp,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              SafeArea(
+                child: Column(
+                  children: [
+                    const SizedBox(height: 8),
+                    _buildTopHeader(),
+                    const SizedBox(height: 10),
+                    _buildIconUtilityBar(),
+                    const SizedBox(height: 8),
+                    Expanded(child: _buildViewfinderSection()),
+                    if (_showGrainSlider) ...[
+                      const SizedBox(height: 8),
+                      GrainMiniSlider(
+                        styleNotifier: _styleNotifier,
+                        onChangeEnd: _persistPreferences,
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    _buildBottomControlDeck(),
+                    const SizedBox(height: 28),
+                  ],
+                ),
               ),
+              if (_showFrontFlashOverlay)
+                const Positioned.fill(
+                  child: ColoredBox(color: Color(0xFFFFFDF8)),
+                ),
             ],
-            const SizedBox(height: 14),
-            _buildBottomControlDeck(),
-            const SizedBox(height: 28),
-          ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildTopHeader() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Row(
-        children: [
-          const SizedBox(width: 36),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Center(child: _buildTopParameterPill()),
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+      child: Center(
+        child: Text(
+          'ToneCam',
+          style: TextStyle(
+            color: ToneCamTheme.textPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w500,
+            letterSpacing: 2.2,
           ),
-          const SizedBox(width: 8),
-          ValueListenableBuilder<StyleParams>(
-            valueListenable: _styleNotifier,
-            builder: (context, params, _) {
-              final showReset = !params.isDefault;
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: showReset ? _resetAll : null,
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: ToneCamTheme.surface.withValues(alpha: 0.75),
-                    border: Border.all(
-                      color: showReset
-                          ? ToneCamTheme.accent.withValues(alpha: 0.5)
-                          : Colors.white.withValues(alpha: 0.12),
-                    ),
-                  ),
-                  child: Icon(
-                    Icons.refresh_rounded,
-                    size: 18,
-                    color: showReset
-                        ? ToneCamTheme.accent
-                        : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
+        ),
       ),
-    );
-  }
-
-  Widget _buildTopParameterPill() {
-    return ValueListenableBuilder<StyleParams>(
-      valueListenable: _styleNotifier,
-      builder: (context, params, _) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(999),
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: ToneCamTheme.surface.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.10),
-                ),
-              ),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ParamReadout(label: 'TONE', value: params.tone.round()),
-                    const SizedBox(width: 14),
-                    _ParamReadout(label: 'COLOR', value: params.color.round()),
-                    const SizedBox(width: 14),
-                    _ParamReadout(
-                      label: 'PALETTE',
-                      value: params.palette.round(),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 
@@ -887,7 +934,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     };
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 34),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
       child: ValueListenableBuilder<StyleParams>(
         valueListenable: _styleNotifier,
         builder: (context, params, _) {
@@ -1293,12 +1340,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                     onTap: _openGalleryScreen,
                   ),
                   Column(
+                    key: _padAreaKey,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       ToneColorPad(
                         styleNotifier: _styleNotifier,
                         onChangeEnd: _persistPreferences,
-                        onCollapse: () => _togglePadExpanded(false),
                       ),
                       const SizedBox(height: 8),
                       PaletteSlider(
@@ -1340,28 +1387,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 }
 
-class _ParamReadout extends StatelessWidget {
-  const _ParamReadout({
-    required this.label,
-    required this.value,
-  });
-
-  final String label;
-  final int value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label, style: ToneCamTheme.labelStyle),
-        const SizedBox(width: 5),
-        Text('$value', style: ToneCamTheme.tabularNumberStyle),
-      ],
-    );
-  }
-}
-
 class _TopIconButton extends StatelessWidget {
   const _TopIconButton({
     required this.icon,
@@ -1380,8 +1405,8 @@ class _TopIconButton extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        width: 38,
-        height: 38,
+        width: 42,
+        height: 42,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: ToneCamTheme.surface.withValues(alpha: 0.72),
@@ -1391,7 +1416,7 @@ class _TopIconButton extends StatelessWidget {
                 : Colors.white.withValues(alpha: 0.08),
           ),
         ),
-        child: Icon(icon, size: 21, color: color),
+        child: Icon(icon, size: 23, color: color),
       ),
     );
   }
@@ -1410,6 +1435,9 @@ class _LatestThumbnailButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final photo = latestPhoto;
     final hasFile = photo != null && File(photo.filePath).existsSync();
+    final thumbParams = photo != null
+        ? (RecipeCodec.tryDecode(photo.recipeCode) ?? StyleParams.defaults)
+        : StyleParams.defaults;
 
     return GestureDetector(
       onTap: onTap,
@@ -1426,10 +1454,15 @@ class _LatestThumbnailButton extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: hasFile
-            ? Image.file(
-                File(photo.filePath),
-                fit: BoxFit.cover,
-                cacheWidth: 160,
+            ? ColorFiltered(
+                colorFilter: ui.ColorFilter.matrix(
+                  buildMoodColorMatrix(thumbParams),
+                ),
+                child: Image.file(
+                  File(photo.filePath),
+                  fit: BoxFit.cover,
+                  cacheWidth: 160,
+                ),
               )
             : const Icon(
                 Icons.photo_library_outlined,

@@ -47,16 +47,6 @@ class RenderedPhotoResult {
   final int height;
 }
 
-class CaptureSaveResult {
-  const CaptureSaveResult({
-    required this.editableBytes,
-    required this.galleryBytes,
-  });
-
-  final Uint8List editableBytes;
-  final Uint8List galleryBytes;
-}
-
 class ImageExportService {
   ImageExportService._();
 
@@ -179,64 +169,40 @@ class ImageExportService {
     );
   }
 
-  static Future<CaptureSaveResult> saveCapturedPhotoToGallery({
+  /// Menyiapkan byte foto bersih untuk penyimpanan internal aplikasi tanpa
+  /// mengekspornya ke galeri perangkat.
+  static Future<Uint8List> prepareAppCaptureBytes({
     required Uint8List rawBytes,
-    required StyleParams params,
-    required bool applyStyle,
-    bool flipHorizontal = false,
-    bool watermark = true,
+    required bool flipHorizontal,
   }) async {
-    await _ensureGalleryPermission();
-
-    if (!applyStyle) {
-      final clean = await renderToJpegBytes(
-        sourceBytes: rawBytes,
-        params: StyleParams.defaults,
-        options: const ExportOptions(
-          resolutionMode: ExportResolutionMode.fullResolution,
-          watermark: false,
-        ),
-        flipHorizontal: flipHorizontal,
-      );
-      await Gal.putImageBytes(clean.jpegBytes, album: toneCamAlbum);
-      return CaptureSaveResult(
-        editableBytes: clean.jpegBytes,
-        galleryBytes: clean.jpegBytes,
-      );
+    if (!flipHorizontal) {
+      return rawBytes;
     }
 
-    // Simpan versi bersih untuk re-edit di Galeri ToneCam, dan versi watermark di Album HP.
-    final cleanRendered = await renderToJpegBytes(
-      sourceBytes: rawBytes,
-      params: params,
-      options: const ExportOptions(
-        resolutionMode: ExportResolutionMode.fullResolution,
-        watermark: false,
-      ),
-      flipHorizontal: flipHorizontal,
-    );
-
-    final Uint8List galleryBytes;
-    if (watermark) {
-      final watermarked = await renderToJpegBytes(
-        sourceBytes: rawBytes,
-        params: params,
-        options: const ExportOptions(
-          resolutionMode: ExportResolutionMode.fullResolution,
-          watermark: true,
+    final sourceImage = await ImageLoaderService.decodeExportSource(rawBytes);
+    ui.Image? flippedImage;
+    try {
+      flippedImage = await _renderPreparedImage(
+        sourceImage,
+        ui.Rect.fromLTWH(
+          0.0,
+          0.0,
+          sourceImage.width.toDouble(),
+          sourceImage.height.toDouble(),
         ),
-        flipHorizontal: flipHorizontal,
+        sourceImage.width,
+        sourceImage.height,
+        flipHorizontal: true,
       );
-      galleryBytes = watermarked.jpegBytes;
-    } else {
-      galleryBytes = cleanRendered.jpegBytes;
+      return await _encodeImageToJpeg(
+        flippedImage,
+        sourceImage.width,
+        sourceImage.height,
+      );
+    } finally {
+      flippedImage?.dispose();
+      sourceImage.dispose();
     }
-
-    await Gal.putImageBytes(galleryBytes, album: toneCamAlbum);
-    return CaptureSaveResult(
-      editableBytes: cleanRendered.jpegBytes,
-      galleryBytes: galleryBytes,
-    );
   }
 
   static Future<Uint8List> _encodeImageToJpeg(

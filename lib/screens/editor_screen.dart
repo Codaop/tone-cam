@@ -695,7 +695,6 @@ class _EditorScreenState extends State<EditorScreen> {
                       ToneColorPad(
                         styleNotifier: _styleNotifier,
                         onChangeEnd: _persistPreferences,
-                        onCollapse: () => _togglePadExpanded(false),
                       ),
                       const SizedBox(height: 8),
                       PaletteSlider(

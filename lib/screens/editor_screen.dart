@@ -1,9 +1,11 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tonecam/models/app_preferences.dart';
+import 'package:tonecam/models/crop_preset.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/saved_recipe.dart';
 import 'package:tonecam/models/style_params.dart';
@@ -14,6 +16,7 @@ import 'package:tonecam/services/preferences_service.dart';
 import 'package:tonecam/services/shader_service.dart';
 import 'package:tonecam/services/social_share_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
+import 'package:tonecam/widgets/crop_editor_screen.dart';
 import 'package:tonecam/widgets/export_sheet.dart';
 import 'package:tonecam/widgets/grain_mini_slider.dart';
 import 'package:tonecam/widgets/mood_selector.dart';
@@ -53,11 +56,16 @@ class _EditorScreenState extends State<EditorScreen> {
 
   late final ValueNotifier<StyleParams> _styleNotifier;
   final ValueNotifier<bool> _showOriginalNotifier = ValueNotifier<bool>(false);
-  late final ValueNotifier<bool> _showGridNotifier;
 
   late AppPreferences _prefs;
   late List<SavedRecipe> _savedRecipes;
+  late StyleParams _initialPhotoParams;
   late bool _isFlippedHorizontal;
+  late bool _whiteBorder;
+  late bool _enableWatermark;
+
+  CropPreset _cropPreset = CropPreset.original;
+  Rect _cropRect = kFullCropRect;
 
   ui.FragmentProgram? _program;
   ui.Image? _previewImage;
@@ -68,17 +76,19 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _isLoadingImage = false;
   bool _isPadExpanded = false;
   bool _showGrainSlider = false;
+  final GlobalKey _padAreaKey = GlobalKey();
+  Offset? _outsideTapStart;
 
   @override
   void initState() {
     super.initState();
     _prefs = widget.initialPreferences;
     _savedRecipes = List<SavedRecipe>.from(widget.initialSavedRecipes);
+    _initialPhotoParams = widget.initialStyleParams ?? _prefs.lastStyleParams;
     _isFlippedHorizontal = widget.initialFlipHorizontal;
-    _styleNotifier = ValueNotifier<StyleParams>(
-      widget.initialStyleParams ?? _prefs.lastStyleParams,
-    );
-    _showGridNotifier = ValueNotifier<bool>(_prefs.showGrid);
+    _whiteBorder = _prefs.enableWhiteBorder;
+    _enableWatermark = _prefs.enableWatermark;
+    _styleNotifier = ValueNotifier<StyleParams>(_initialPhotoParams);
     _initShader();
     if (widget.initialImageBytes != null) {
       _loadBytes(widget.initialImageBytes!);
@@ -131,14 +141,14 @@ class _EditorScreenState extends State<EditorScreen> {
     _previewImage?.dispose();
     _styleNotifier.dispose();
     _showOriginalNotifier.dispose();
-    _showGridNotifier.dispose();
     super.dispose();
   }
 
   Future<void> _persistPreferences() async {
     _prefs = _prefs.copyWith(
       lastStyleParams: _styleNotifier.value,
-      showGrid: _showGridNotifier.value,
+      enableWhiteBorder: _whiteBorder,
+      enableWatermark: _enableWatermark,
     );
     await widget.preferencesService.savePreferences(_prefs);
   }
@@ -166,6 +176,9 @@ class _EditorScreenState extends State<EditorScreen> {
         _sourceWidth = exportDims.width.round();
         _sourceHeight = exportDims.height.round();
         _isFlippedHorizontal = false;
+        _cropPreset = CropPreset.original;
+        _cropRect = kFullCropRect;
+        _initialPhotoParams = _styleNotifier.value;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
     } catch (e) {
@@ -185,15 +198,71 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() => _isPadExpanded = expand);
   }
 
-  void _resetAll() {
+  void _handlePointerDown(PointerDownEvent event) {
+    if (!_isPadExpanded) {
+      _outsideTapStart = null;
+      return;
+    }
+    final box = _padAreaKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      _outsideTapStart = null;
+      return;
+    }
+    final origin = box.localToGlobal(Offset.zero);
+    final rect = origin & box.size;
+    _outsideTapStart = rect.contains(event.position) ? null : event.position;
+  }
+
+  void _handlePointerUp(PointerUpEvent event) {
+    final start = _outsideTapStart;
+    _outsideTapStart = null;
+    if (start == null || !_isPadExpanded) return;
+    if ((event.position - start).distance < 18.0) {
+      _togglePadExpanded(false);
+    }
+  }
+
+  void _undoStyleChanges() {
     HapticFeedback.selectionClick();
-    _styleNotifier.value = StyleParams.defaults;
+    _styleNotifier.value = _initialPhotoParams;
     _persistPreferences();
   }
 
-  void _toggleGrid() {
+  Future<void> _openCropScreen() async {
+    final image = _previewImage;
+    if (image == null) {
+      _showMessage('Pilih foto terlebih dahulu.');
+      return;
+    }
     HapticFeedback.selectionClick();
-    _showGridNotifier.value = !_showGridNotifier.value;
+    final result = await Navigator.of(context).push<CropResult>(
+      MaterialPageRoute<CropResult>(
+        builder: (_) => CropEditorScreen(
+          image: image,
+          program: _program,
+          styleParams: _styleNotifier.value,
+          flipHorizontal: _isFlippedHorizontal,
+          initialPreset: _cropPreset,
+          initialRect: _cropRect,
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _cropPreset = result.preset;
+      _cropRect = result.normalizedRect;
+    });
+  }
+
+  void _toggleWhiteBorder() {
+    HapticFeedback.selectionClick();
+    setState(() => _whiteBorder = !_whiteBorder);
+    _persistPreferences();
+  }
+
+  void _toggleWatermark() {
+    HapticFeedback.selectionClick();
+    setState(() => _enableWatermark = !_enableWatermark);
     _persistPreferences();
   }
 
@@ -268,19 +337,27 @@ class _EditorScreenState extends State<EditorScreen> {
           sourceHeight: _sourceHeight ?? image.height,
           initialOptions: ExportOptions(
             resolutionMode: _prefs.defaultExportMode,
-            watermark: _prefs.enableWatermark,
+            whiteBorder: _whiteBorder,
+            watermark: _enableWatermark,
+            normalizedCropRect: _cropRect,
           ),
           onExport: (options) async {
+            final fullOptions = options.copyWith(
+              whiteBorder: _whiteBorder,
+              watermark: _enableWatermark,
+              normalizedCropRect: _cropRect,
+            );
             _prefs = _prefs.copyWith(
-              defaultExportMode: options.resolutionMode,
-              enableWatermark: options.watermark,
+              defaultExportMode: fullOptions.resolutionMode,
+              enableWhiteBorder: _whiteBorder,
+              enableWatermark: _enableWatermark,
             );
             await widget.preferencesService.savePreferences(_prefs);
             try {
               final result = await ImageExportService.exportToGallery(
                 sourceBytes: bytes,
                 params: _styleNotifier.value,
-                options: options,
+                options: fullOptions,
                 flipHorizontal: _isFlippedHorizontal,
               );
               if (mounted) {
@@ -295,16 +372,22 @@ class _EditorScreenState extends State<EditorScreen> {
             }
           },
           onShareSocial: (options, platform) async {
+            final fullOptions = options.copyWith(
+              whiteBorder: _whiteBorder,
+              watermark: _enableWatermark,
+              normalizedCropRect: _cropRect,
+            );
             _prefs = _prefs.copyWith(
-              defaultExportMode: options.resolutionMode,
-              enableWatermark: options.watermark,
+              defaultExportMode: fullOptions.resolutionMode,
+              enableWhiteBorder: _whiteBorder,
+              enableWatermark: _enableWatermark,
             );
             await widget.preferencesService.savePreferences(_prefs);
             try {
               final rendered = await ImageExportService.renderToJpegBytes(
                 sourceBytes: bytes,
                 params: _styleNotifier.value,
-                options: options,
+                options: fullOptions,
                 flipHorizontal: _isFlippedHorizontal,
               );
               final status = await SocialShareService.shareImageBytes(
@@ -344,26 +427,31 @@ class _EditorScreenState extends State<EditorScreen> {
       },
       child: Scaffold(
         backgroundColor: ToneCamTheme.background,
-        body: SafeArea(
-          child: Column(
-            children: [
-              const SizedBox(height: 8),
-              _buildTopHeader(),
-              const SizedBox(height: 10),
-              _buildUtilityBar(),
-              const SizedBox(height: 8),
-              Expanded(child: _buildPhotoArea()),
-              if (_showGrainSlider) ...[
+        body: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _handlePointerDown,
+          onPointerUp: _handlePointerUp,
+          child: SafeArea(
+            child: Column(
+              children: [
                 const SizedBox(height: 8),
-                GrainMiniSlider(
-                  styleNotifier: _styleNotifier,
-                  onChangeEnd: _persistPreferences,
-                ),
+                _buildTopHeader(),
+                const SizedBox(height: 10),
+                _buildUtilityBar(),
+                const SizedBox(height: 8),
+                Expanded(child: _buildPhotoArea()),
+                if (_showGrainSlider) ...[
+                  const SizedBox(height: 8),
+                  GrainMiniSlider(
+                    styleNotifier: _styleNotifier,
+                    onChangeEnd: _persistPreferences,
+                  ),
+                ],
+                const SizedBox(height: 14),
+                _buildBottomControlDeck(),
+                const SizedBox(height: 28),
               ],
-              const SizedBox(height: 14),
-              _buildBottomControlDeck(),
-              const SizedBox(height: 28),
-            ],
+            ),
           ),
         ),
       ),
@@ -406,10 +494,13 @@ class _EditorScreenState extends State<EditorScreen> {
           ValueListenableBuilder<StyleParams>(
             valueListenable: _styleNotifier,
             builder: (context, params, _) {
-              final showReset = !params.isDefault;
+              final hasChanges = params != _initialPhotoParams;
+              if (!hasChanges) {
+                return const SizedBox(width: 36, height: 36);
+              }
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: showReset ? _resetAll : null,
+                onTap: _undoStyleChanges,
                 child: Container(
                   width: 36,
                   height: 36,
@@ -417,17 +508,13 @@ class _EditorScreenState extends State<EditorScreen> {
                     shape: BoxShape.circle,
                     color: ToneCamTheme.surface.withValues(alpha: 0.75),
                     border: Border.all(
-                      color: showReset
-                          ? ToneCamTheme.accent.withValues(alpha: 0.5)
-                          : Colors.white.withValues(alpha: 0.12),
+                      color: ToneCamTheme.accent.withValues(alpha: 0.55),
                     ),
                   ),
-                  child: Icon(
-                    Icons.refresh_rounded,
+                  child: const Icon(
+                    Icons.undo_rounded,
                     size: 18,
-                    color: showReset
-                        ? ToneCamTheme.accent
-                        : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+                    color: ToneCamTheme.accent,
                   ),
                 ),
               );
@@ -479,45 +566,51 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildUtilityBar() {
+    final isCropped = isNormalizedCropActive(_cropRect);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 34),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: ValueListenableBuilder<StyleParams>(
         valueListenable: _styleNotifier,
         builder: (context, params, _) {
-          return ValueListenableBuilder<bool>(
-            valueListenable: _showGridNotifier,
-            builder: (context, showGrid, _) {
-              return Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  _TopIconButton(
-                    icon: Icons.grid_3x3_rounded,
-                    active: showGrid,
-                    onTap: _toggleGrid,
-                  ),
-                  _TopIconButton(
-                    icon: Icons.face_retouching_natural_rounded,
-                    active: params.skinProtect,
-                    onTap: _toggleSkinGuard,
-                  ),
-                  _TopIconButton(
-                    icon: Icons.grain_rounded,
-                    active: _showGrainSlider || params.grain.round() > 0,
-                    onTap: _toggleGrainSlider,
-                  ),
-                  _TopIconButton(
-                    icon: Icons.flip_rounded,
-                    active: _isFlippedHorizontal,
-                    onTap: _toggleFlipHorizontal,
-                  ),
-                  _TopIconButton(
-                    icon: Icons.share_rounded,
-                    active: false,
-                    onTap: _openRecipeSheet,
-                  ),
-                ],
-              );
-            },
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _TopIconButton(
+                icon: Icons.crop_rounded,
+                active: isCropped,
+                onTap: _openCropScreen,
+              ),
+              _TopIconButton(
+                icon: Icons.face_retouching_natural_rounded,
+                active: params.skinProtect,
+                onTap: _toggleSkinGuard,
+              ),
+              _TopIconButton(
+                icon: Icons.grain_rounded,
+                active: _showGrainSlider || params.grain.round() > 0,
+                onTap: _toggleGrainSlider,
+              ),
+              _TopIconButton(
+                icon: Icons.flip_rounded,
+                active: _isFlippedHorizontal,
+                onTap: _toggleFlipHorizontal,
+              ),
+              _TopIconButton(
+                icon: Icons.border_outer_rounded,
+                active: _whiteBorder,
+                onTap: _toggleWhiteBorder,
+              ),
+              _TopIconButton(
+                icon: Icons.branding_watermark_outlined,
+                active: _enableWatermark,
+                onTap: _toggleWatermark,
+              ),
+              _TopIconButton(
+                icon: Icons.share_rounded,
+                active: false,
+                onTap: _openRecipeSheet,
+              ),
+            ],
           );
         },
       ),
@@ -581,16 +674,15 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
 
-    final shaderCanvas = ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: PhotoShaderCanvas(
-        image: image,
-        program: _program,
-        styleNotifier: _styleNotifier,
-        showOriginalNotifier: _showOriginalNotifier,
-        showGridNotifier: _showGridNotifier,
-      ),
+    final shaderCanvas = PhotoShaderCanvas(
+      image: image,
+      program: _program,
+      styleNotifier: _styleNotifier,
+      showOriginalNotifier: _showOriginalNotifier,
     );
+
+    final croppedAspect =
+        (image.width * _cropRect.width) / (image.height * _cropRect.height);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -613,46 +705,177 @@ class _EditorScreenState extends State<EditorScreen> {
                   _stepMood(velocity < 0 ? 1 : -1);
                 },
                 child: AspectRatio(
-                  aspectRatio: image.width / image.height,
-                  child: Stack(
-                    children: [
-                      if (_isFlippedHorizontal)
-                        Transform.flip(flipX: true, child: shaderCanvas)
-                      else
-                        shaderCanvas,
-                      ValueListenableBuilder<bool>(
-                        valueListenable: _showOriginalNotifier,
-                        builder: (context, isOriginal, _) {
-                          if (!isOriginal) return const SizedBox.shrink();
-                          return Positioned(
-                            top: 10,
-                            left: 10,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.72),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.2),
+                  aspectRatio: croppedAspect,
+                  child: LayoutBuilder(
+                    builder: (context, outerBox) {
+                      final w = outerBox.maxWidth;
+                      final h = outerBox.maxHeight;
+                      final minSide = math.min(w, h);
+                      final borderPx = _whiteBorder
+                          ? minSide * ExportOptions.borderRatio
+                          : 0.0;
+
+                      return Container(
+                        decoration: BoxDecoration(
+                          color:
+                              _whiteBorder ? Colors.white : Colors.transparent,
+                          borderRadius: BorderRadius.circular(
+                            _whiteBorder ? 4 : 16,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Padding(
+                              padding: EdgeInsets.all(borderPx),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(
+                                  _whiteBorder ? 1.5 : 16,
                                 ),
-                              ),
-                              child: const Text(
-                                'ORIGINAL',
-                                style: TextStyle(
-                                  color: ToneCamTheme.textPrimary,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.0,
+                                child: ClipRect(
+                                  child: LayoutBuilder(
+                                    builder: (context, photoBox) {
+                                      final pw = photoBox.maxWidth;
+                                      final ph = photoBox.maxHeight;
+                                      final fullW = pw / _cropRect.width;
+                                      final fullH = ph / _cropRect.height;
+
+                                      return Stack(
+                                        clipBehavior: Clip.hardEdge,
+                                        children: [
+                                          Positioned(
+                                            left: -_cropRect.left * fullW,
+                                            top: -_cropRect.top * fullH,
+                                            width: fullW,
+                                            height: fullH,
+                                            child: _isFlippedHorizontal
+                                                ? Transform.flip(
+                                                    flipX: true,
+                                                    child: shaderCanvas,
+                                                  )
+                                                : shaderCanvas,
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
                                 ),
                               ),
                             ),
-                          );
-                        },
-                      ),
-                    ],
+                            if (_enableWatermark)
+                              ValueListenableBuilder<StyleParams>(
+                                valueListenable: _styleNotifier,
+                                builder: (context, params, _) {
+                                  final onWhiteMargin =
+                                      _whiteBorder && borderPx >= 10.0;
+                                  final fontSize = onWhiteMargin
+                                      ? (borderPx * 0.42).clamp(7.5, 11.5)
+                                      : (minSide * 0.026).clamp(8.5, 12.0);
+                                  final baseColor = onWhiteMargin
+                                      ? const Color(0xFF1C1C1E)
+                                          .withValues(alpha: 0.72)
+                                      : Colors.white.withValues(alpha: 0.84);
+                                  final shadows = onWhiteMargin
+                                      ? null
+                                      : <Shadow>[
+                                          Shadow(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.42),
+                                            blurRadius: fontSize * 0.35,
+                                            offset: const Offset(0, 1),
+                                          ),
+                                        ];
+
+                                  final watermarkLabel = Text.rich(
+                                    TextSpan(
+                                      children: <InlineSpan>[
+                                        TextSpan(
+                                          text: 'TONECAM',
+                                          style: TextStyle(
+                                            color: baseColor,
+                                            fontSize: fontSize,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: fontSize * 0.22,
+                                            shadows: shadows,
+                                          ),
+                                        ),
+                                        TextSpan(
+                                          text: ' · ${params.mood.label}',
+                                          style: TextStyle(
+                                            color: baseColor.withValues(
+                                              alpha:
+                                                  onWhiteMargin ? 0.56 : 0.72,
+                                            ),
+                                            fontSize: fontSize,
+                                            fontWeight: FontWeight.w500,
+                                            letterSpacing: fontSize * 0.14,
+                                            shadows: shadows,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+
+                                  if (onWhiteMargin) {
+                                    return Positioned(
+                                      left: 0,
+                                      right: 0,
+                                      bottom: 0,
+                                      height: borderPx,
+                                      child: IgnorePointer(
+                                        child: Center(child: watermarkLabel),
+                                      ),
+                                    );
+                                  }
+
+                                  final inset =
+                                      (minSide * 0.036).clamp(8.0, 18.0);
+                                  return Positioned(
+                                    left: inset,
+                                    bottom: inset,
+                                    child: IgnorePointer(child: watermarkLabel),
+                                  );
+                                },
+                              ),
+                            ValueListenableBuilder<bool>(
+                              valueListenable: _showOriginalNotifier,
+                              builder: (context, isOriginal, _) {
+                                if (!isOriginal) return const SizedBox.shrink();
+                                return Positioned(
+                                  top: 10 + borderPx,
+                                  left: 10 + borderPx,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.72),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.2),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'ORIGINAL',
+                                      style: TextStyle(
+                                        color: ToneCamTheme.textPrimary,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.0,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -690,6 +913,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 children: [
                   const SizedBox(width: 48),
                   Column(
+                    key: _padAreaKey,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       ToneColorPad(

@@ -11,14 +11,14 @@ class PhotoShaderCanvas extends StatefulWidget {
     required this.program,
     required this.styleNotifier,
     required this.showOriginalNotifier,
-    required this.showGridNotifier,
+    this.showGridNotifier,
   });
 
   final ui.Image image;
   final ui.FragmentProgram? program;
   final ValueListenable<StyleParams> styleNotifier;
   final ValueListenable<bool> showOriginalNotifier;
-  final ValueListenable<bool> showGridNotifier;
+  final ValueListenable<bool>? showGridNotifier;
 
   @override
   State<PhotoShaderCanvas> createState() => _PhotoShaderCanvasState();
@@ -74,7 +74,7 @@ class _PhotoShaderPainter extends CustomPainter {
           repaint: Listenable.merge(<Listenable>[
             styleNotifier,
             showOriginalNotifier,
-            showGridNotifier,
+            if (showGridNotifier != null) showGridNotifier,
           ]),
         );
 
@@ -82,7 +82,7 @@ class _PhotoShaderPainter extends CustomPainter {
   final ui.FragmentShader? shader;
   final ValueListenable<StyleParams> styleNotifier;
   final ValueListenable<bool> showOriginalNotifier;
-  final ValueListenable<bool> showGridNotifier;
+  final ValueListenable<bool>? showGridNotifier;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -114,7 +114,7 @@ class _PhotoShaderPainter extends CustomPainter {
       canvas.drawRect(dstRect, Paint()..shader = activeShader);
     }
 
-    if (showGridNotifier.value) {
+    if (showGridNotifier?.value == true) {
       final gridPaint = Paint()
         ..color = Colors.white.withValues(alpha: 0.25)
         ..strokeWidth = 1.0;

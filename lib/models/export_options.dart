@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show Rect;
 import 'package:flutter/foundation.dart';
+import 'package:tonecam/models/crop_preset.dart';
 
 enum ExportResolutionMode {
   socialSharp('Social Sharp', '1080px Anti-Kompresi'),
@@ -77,6 +78,7 @@ class ExportOptions {
     this.fitMode = ExportFitMode.fit,
     this.whiteBorder = false,
     this.watermark = true,
+    this.normalizedCropRect = kFullCropRect,
   });
 
   static const int maxGpuDimension = 4096;
@@ -88,6 +90,7 @@ class ExportOptions {
   final ExportFitMode fitMode;
   final bool whiteBorder;
   final bool watermark;
+  final Rect normalizedCropRect;
 
   ExportOptions copyWith({
     ExportResolutionMode? resolutionMode,
@@ -95,6 +98,7 @@ class ExportOptions {
     ExportFitMode? fitMode,
     bool? whiteBorder,
     bool? watermark,
+    Rect? normalizedCropRect,
   }) {
     return ExportOptions(
       resolutionMode: resolutionMode ?? this.resolutionMode,
@@ -102,14 +106,24 @@ class ExportOptions {
       fitMode: fitMode ?? this.fitMode,
       whiteBorder: whiteBorder ?? this.whiteBorder,
       watermark: watermark ?? this.watermark,
+      normalizedCropRect: normalizedCropRect ?? this.normalizedCropRect,
     );
   }
 
   ExportLayout computeLayout(int srcWidth, int srcHeight) {
     assert(srcWidth > 0 && srcHeight > 0);
-    final srcW = srcWidth.toDouble();
-    final srcH = srcHeight.toDouble();
-    final srcAspect = srcW / srcH;
+    final rawW = srcWidth.toDouble();
+    final rawH = srcHeight.toDouble();
+
+    final cropL = (rawW * normalizedCropRect.left).clamp(0.0, rawW - 1.0);
+    final cropT = (rawH * normalizedCropRect.top).clamp(0.0, rawH - 1.0);
+    final cropW = (rawW * normalizedCropRect.width).clamp(1.0, rawW - cropL);
+    final cropH = (rawH * normalizedCropRect.height).clamp(1.0, rawH - cropT);
+    final hasCustomCrop = isNormalizedCropActive(normalizedCropRect);
+
+    final effSrcW = cropW.round().clamp(1, srcWidth);
+    final effSrcH = cropH.round().clamp(1, srcHeight);
+    final srcAspect = cropW / cropH;
 
     final int outW;
     final int outH;
@@ -129,46 +143,47 @@ class ExportOptions {
     } else {
       final targetAspect = aspectRatio.numericRatio ?? srcAspect;
       if (aspectRatio == ExportAspectRatio.original) {
-        final maxSide = math.max(srcWidth, srcHeight);
+        final maxSide = math.max(effSrcW, effSrcH);
         if (maxSide <= maxGpuDimension) {
-          outW = srcWidth;
-          outH = srcHeight;
+          outW = effSrcW;
+          outH = effSrcH;
         } else {
           final scale = maxGpuDimension / maxSide;
-          outW = (srcW * scale).round().clamp(1, maxGpuDimension);
-          outH = (srcH * scale).round().clamp(1, maxGpuDimension);
+          outW = (cropW * scale).round().clamp(1, maxGpuDimension);
+          outH = (cropH * scale).round().clamp(1, maxGpuDimension);
         }
       } else if (fitMode == ExportFitMode.fit) {
         if (srcAspect > targetAspect) {
-          final w = math.min(srcWidth, maxGpuDimension);
+          final w = math.min(effSrcW, maxGpuDimension);
           final h = (w / targetAspect).round();
           if (h <= maxGpuDimension) {
             outW = w;
             outH = h;
           } else {
             outH = maxGpuDimension;
-            outW = (maxGpuDimension * targetAspect).round().clamp(1, maxGpuDimension);
+            outW =
+                (maxGpuDimension * targetAspect).round().clamp(1, maxGpuDimension);
           }
         } else {
-          final h = math.min(srcHeight, maxGpuDimension);
+          final h = math.min(effSrcH, maxGpuDimension);
           final w = (h * targetAspect).round();
           if (w <= maxGpuDimension) {
             outW = w;
             outH = h;
           } else {
             outW = maxGpuDimension;
-            outH = (maxGpuDimension / targetAspect).round().clamp(1, maxGpuDimension);
+            outH =
+                (maxGpuDimension / targetAspect).round().clamp(1, maxGpuDimension);
           }
         }
       } else {
-        // Crop mode: ambil dimensi terbesar berdasar targetAspect tanpa melebihi batas GPU.
         if (srcAspect > targetAspect) {
-          final h = math.min(srcHeight, maxGpuDimension);
+          final h = math.min(effSrcH, maxGpuDimension);
           final w = (h * targetAspect).round().clamp(1, maxGpuDimension);
           outW = w;
           outH = h;
         } else {
-          final w = math.min(srcWidth, maxGpuDimension);
+          final w = math.min(effSrcW, maxGpuDimension);
           final h = (w / targetAspect).round().clamp(1, maxGpuDimension);
           outW = w;
           outH = h;
@@ -186,17 +201,17 @@ class ExportOptions {
       math.max(1.0, outH - borderPx * 2.0),
     );
 
-    final bool isCrop =
+    final bool isAspectCrop =
         aspectRatio != ExportAspectRatio.original && fitMode == ExportFitMode.crop;
 
     final Rect srcRect;
     final Rect dstRect;
 
-    if (!isCrop) {
-      srcRect = Rect.fromLTWH(0.0, 0.0, srcW, srcH);
-      final scale = math.min(innerRect.width / srcW, innerRect.height / srcH);
-      final dstW = srcW * scale;
-      final dstH = srcH * scale;
+    if (!isAspectCrop) {
+      srcRect = Rect.fromLTWH(cropL, cropT, cropW, cropH);
+      final scale = math.min(innerRect.width / cropW, innerRect.height / cropH);
+      final dstW = cropW * scale;
+      final dstH = cropH * scale;
       final dstX = innerRect.left + (innerRect.width - dstW) / 2.0;
       final dstY = innerRect.top + (innerRect.height - dstH) / 2.0;
       dstRect = Rect.fromLTWH(dstX, dstY, dstW, dstH);
@@ -204,13 +219,13 @@ class ExportOptions {
       dstRect = innerRect;
       final innerAspect = innerRect.width / innerRect.height;
       if (srcAspect > innerAspect) {
-        final cropW = srcH * innerAspect;
-        final cropX = (srcW - cropW) / 2.0;
-        srcRect = Rect.fromLTWH(cropX, 0.0, cropW, srcH);
+        final subCropW = cropH * innerAspect;
+        final subCropX = cropL + (cropW - subCropW) / 2.0;
+        srcRect = Rect.fromLTWH(subCropX, cropT, subCropW, cropH);
       } else {
-        final cropH = srcW / innerAspect;
-        final cropY = (srcH - cropH) / 2.0;
-        srcRect = Rect.fromLTWH(0.0, cropY, srcW, cropH);
+        final subCropH = cropW / innerAspect;
+        final subCropY = cropT + (cropH - subCropH) / 2.0;
+        srcRect = Rect.fromLTWH(cropL, subCropY, cropW, subCropH);
       }
     }
 
@@ -230,7 +245,7 @@ class ExportOptions {
       srcRect: srcRect,
       dstRect: dstRect,
       hasBackground: hasBg,
-      needsPreCrop: isCrop,
+      needsPreCrop: isAspectCrop || hasCustomCrop,
     );
   }
 
@@ -242,7 +257,8 @@ class ExportOptions {
         other.aspectRatio == aspectRatio &&
         other.fitMode == fitMode &&
         other.whiteBorder == whiteBorder &&
-        other.watermark == watermark;
+        other.watermark == watermark &&
+        other.normalizedCropRect == normalizedCropRect;
   }
 
   @override
@@ -252,5 +268,6 @@ class ExportOptions {
         fitMode,
         whiteBorder,
         watermark,
+        normalizedCropRect,
       );
 }

@@ -10,6 +10,7 @@ class AppPreferences {
     this.shutterTimerSeconds = 0,
     this.showGrid = false,
     this.autoApplyStyleOnCapture = true,
+    this.enableWhiteBorder = false,
     this.enableWatermark = true,
     this.defaultExportMode = ExportResolutionMode.socialSharp,
   });
@@ -19,6 +20,7 @@ class AppPreferences {
   final int shutterTimerSeconds;
   final bool showGrid;
   final bool autoApplyStyleOnCapture;
+  final bool enableWhiteBorder;
   final bool enableWatermark;
   final ExportResolutionMode defaultExportMode;
 
@@ -28,6 +30,7 @@ class AppPreferences {
     int? shutterTimerSeconds,
     bool? showGrid,
     bool? autoApplyStyleOnCapture,
+    bool? enableWhiteBorder,
     bool? enableWatermark,
     ExportResolutionMode? defaultExportMode,
   }) {
@@ -38,6 +41,7 @@ class AppPreferences {
       showGrid: showGrid ?? this.showGrid,
       autoApplyStyleOnCapture:
           autoApplyStyleOnCapture ?? this.autoApplyStyleOnCapture,
+      enableWhiteBorder: enableWhiteBorder ?? this.enableWhiteBorder,
       enableWatermark: enableWatermark ?? this.enableWatermark,
       defaultExportMode: defaultExportMode ?? this.defaultExportMode,
     );
@@ -50,6 +54,7 @@ class AppPreferences {
       'shutterTimerSeconds': shutterTimerSeconds,
       'showGrid': showGrid,
       'autoApplyStyleOnCapture': autoApplyStyleOnCapture,
+      'enableWhiteBorder': enableWhiteBorder,
       'enableWatermark': enableWatermark,
       'defaultExportMode': defaultExportMode.name,
     };
@@ -67,6 +72,7 @@ class AppPreferences {
       shutterTimerSeconds: safeTimer,
       showGrid: json['showGrid'] as bool? ?? false,
       autoApplyStyleOnCapture: json['autoApplyStyleOnCapture'] as bool? ?? true,
+      enableWhiteBorder: json['enableWhiteBorder'] as bool? ?? false,
       enableWatermark: json['enableWatermark'] as bool? ?? true,
       defaultExportMode: ExportResolutionMode.fromName(
         json['defaultExportMode'] as String?,
@@ -83,6 +89,7 @@ class AppPreferences {
         other.shutterTimerSeconds == shutterTimerSeconds &&
         other.showGrid == showGrid &&
         other.autoApplyStyleOnCapture == autoApplyStyleOnCapture &&
+        other.enableWhiteBorder == enableWhiteBorder &&
         other.enableWatermark == enableWatermark &&
         other.defaultExportMode == defaultExportMode;
   }
@@ -94,6 +101,7 @@ class AppPreferences {
         shutterTimerSeconds,
         showGrid,
         autoApplyStyleOnCapture,
+        enableWhiteBorder,
         enableWatermark,
         defaultExportMode,
       );

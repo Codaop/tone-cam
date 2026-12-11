@@ -1,5 +1,6 @@
 import 'dart:io' show File;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +9,7 @@ import 'package:tonecam/models/saved_recipe.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/screens/editor_screen.dart';
 import 'package:tonecam/services/capture_store_service.dart';
+import 'package:tonecam/services/mood_color_matrix.dart';
 import 'package:tonecam/services/preferences_service.dart';
 import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
@@ -231,7 +233,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                               ),
                               const SizedBox(height: 4),
                               const Text(
-                                'Ambil foto dari kamera untuk menyimpannya di album ToneCam.',
+                                'Ambil foto dari kamera untuk mulai mengedit di ToneCam.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: ToneCamTheme.textSecondary,
@@ -253,6 +255,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         itemCount: _photos.length,
                         itemBuilder: (context, index) {
                           final photo = _photos[index];
+                          final tileParams =
+                              RecipeCodec.tryDecode(photo.recipeCode) ??
+                                  StyleParams.defaults;
                           final moodTag = photo.recipeCode.split('|').first;
                           final isSelected = _selectedIds.contains(photo.id);
 
@@ -287,10 +292,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
-                                    Image.file(
-                                      File(photo.filePath),
-                                      fit: BoxFit.cover,
-                                      cacheWidth: 420,
+                                    ColorFiltered(
+                                      colorFilter: ui.ColorFilter.matrix(
+                                        buildMoodColorMatrix(tileParams),
+                                      ),
+                                      child: Image.file(
+                                        File(photo.filePath),
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 420,
+                                      ),
                                     ),
                                     if (isSelected)
                                       ColoredBox(
@@ -372,63 +382,86 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (_isSelectionMode) {
       final hasSelection = _selectedIds.isNotEmpty;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
-        child: Row(
-          children: [
-            GestureDetector(
-              onTap: _exitSelectionMode,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                decoration: BoxDecoration(
-                  color: ToneCamTheme.surface.withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.14),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: SizedBox(
+          height: 40,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: GestureDetector(
+                  onTap: _exitSelectionMode,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ToneCamTheme.surface.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                    ),
+                    child: const Text(
+                      'Batal Pilih',
+                      style: TextStyle(
+                        color: ToneCamTheme.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
                 ),
-                child: const Text(
-                  'Batal Pilih',
-                  style: TextStyle(
-                    color: ToneCamTheme.textPrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 96),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '${_selectedIds.length} dipilih',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: ToneCamTheme.accent,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                '${_selectedIds.length} dipilih',
-                style: const TextStyle(
-                  color: ToneCamTheme.accent,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
+              Align(
+                alignment: Alignment.centerRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Pilih Semua',
+                      onPressed: _photos.isEmpty ? null : _selectAllOrClear,
+                      icon: Icon(
+                        Icons.select_all_rounded,
+                        color: _selectedIds.length == _photos.length
+                            ? ToneCamTheme.accent
+                            : ToneCamTheme.textPrimary,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Hapus Terpilih',
+                      onPressed: hasSelection ? _confirmDeleteSelected : null,
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        color: hasSelection
+                            ? Colors.redAccent
+                            : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: 'Pilih Semua',
-              onPressed: _photos.isEmpty ? null : _selectAllOrClear,
-              icon: Icon(
-                Icons.select_all_rounded,
-                color: _selectedIds.length == _photos.length
-                    ? ToneCamTheme.accent
-                    : ToneCamTheme.textPrimary,
-              ),
-            ),
-            IconButton(
-              tooltip: 'Hapus Terpilih',
-              onPressed: hasSelection ? _confirmDeleteSelected : null,
-              icon: Icon(
-                Icons.delete_outline_rounded,
-                color: hasSelection
-                    ? Colors.redAccent
-                    : ToneCamTheme.textSecondary.withValues(alpha: 0.4),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
@@ -458,7 +491,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   ),
                 ),
                 Text(
-                  '${_photos.length} foto • Album ToneCam',
+                  '${_photos.length} foto',
                   style: const TextStyle(
                     color: ToneCamTheme.textSecondary,
                     fontSize: 11,

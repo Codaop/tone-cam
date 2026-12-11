@@ -73,9 +73,17 @@ class ImageExportService {
 
       ui.Image shaderInput = sourceImage;
       if (layout.needsPreCrop || flipHorizontal) {
+        final effectiveSrcRect = flipHorizontal
+            ? ui.Rect.fromLTWH(
+                sourceImage.width.toDouble() - layout.srcRect.right,
+                layout.srcRect.top,
+                layout.srcRect.width,
+                layout.srcRect.height,
+              )
+            : layout.srcRect;
         preparedImage = await _renderPreparedImage(
           sourceImage,
-          layout.srcRect,
+          effectiveSrcRect,
           targetW,
           targetH,
           flipHorizontal: flipHorizontal,

@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart'
         TextPainter,
         TextSpan,
         TextStyle;
+import 'package:tonecam/models/crop_preset.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/services/camera_hardware_service.dart';
@@ -58,6 +59,7 @@ class ImageExportService {
     required StyleParams params,
     required ExportOptions options,
     bool flipHorizontal = false,
+    int rotationQuarterTurns = 0,
   }) async {
     final program = await ShaderService.instance.loadProgram();
     final sourceImage = await ImageLoaderService.decodeExportSource(sourceBytes);
@@ -68,26 +70,22 @@ class ImageExportService {
     ui.FragmentShader? shader;
 
     try {
-      final layout = options.computeLayout(sourceImage.width, sourceImage.height);
+      final turns = normalizeQuarterTurns(rotationQuarterTurns);
+      final orientedW = turns.isOdd ? sourceImage.height : sourceImage.width;
+      final orientedH = turns.isOdd ? sourceImage.width : sourceImage.height;
+      final layout = options.computeLayout(orientedW, orientedH);
       final targetW = layout.photoTargetWidth;
       final targetH = layout.photoTargetHeight;
 
       ui.Image shaderInput = sourceImage;
-      if (layout.needsPreCrop || flipHorizontal) {
-        final effectiveSrcRect = flipHorizontal
-            ? ui.Rect.fromLTWH(
-                sourceImage.width.toDouble() - layout.srcRect.right,
-                layout.srcRect.top,
-                layout.srcRect.width,
-                layout.srcRect.height,
-              )
-            : layout.srcRect;
+      if (layout.needsPreCrop || flipHorizontal || turns != 0) {
         preparedImage = await _renderPreparedImage(
           sourceImage,
-          effectiveSrcRect,
+          layout.srcRect,
           targetW,
           targetH,
           flipHorizontal: flipHorizontal,
+          rotationQuarterTurns: turns,
         );
         shaderInput = preparedImage;
       }
@@ -158,6 +156,7 @@ class ImageExportService {
     required StyleParams params,
     required ExportOptions options,
     bool flipHorizontal = false,
+    int rotationQuarterTurns = 0,
   }) async {
     await _ensureGalleryPermission();
     await CameraHardwareService.startBackgroundExport();
@@ -167,6 +166,7 @@ class ImageExportService {
         params: params,
         options: options,
         flipHorizontal: flipHorizontal,
+        rotationQuarterTurns: rotationQuarterTurns,
       );
 
       await Gal.putImageBytes(rendered.jpegBytes, album: toneCamAlbum);
@@ -256,18 +256,44 @@ class ImageExportService {
     int targetW,
     int targetH, {
     required bool flipHorizontal,
+    int rotationQuarterTurns = 0,
   }) async {
+    final turns = normalizeQuarterTurns(rotationQuarterTurns);
+    final rawW = source.width.toDouble();
+    final rawH = source.height.toDouble();
+    final orientedW = turns.isOdd ? rawH : rawW;
+
     final recorder = ui.PictureRecorder();
-    final dstRect = ui.Rect.fromLTWH(0.0, 0.0, targetW.toDouble(), targetH.toDouble());
+    final dstRect =
+        ui.Rect.fromLTWH(0.0, 0.0, targetW.toDouble(), targetH.toDouble());
     final canvas = ui.Canvas(recorder, dstRect);
+
+    final scaleX = targetW / math.max(1.0, srcRect.width);
+    final scaleY = targetH / math.max(1.0, srcRect.height);
+
+    canvas.scale(scaleX, scaleY);
+    canvas.translate(-srcRect.left, -srcRect.top);
     if (flipHorizontal) {
-      canvas.translate(targetW.toDouble(), 0.0);
+      canvas.translate(orientedW, 0.0);
       canvas.scale(-1.0, 1.0);
     }
-    canvas.drawImageRect(
+    switch (turns) {
+      case 1:
+        canvas.translate(rawH, 0.0);
+        canvas.rotate(math.pi / 2.0);
+      case 2:
+        canvas.translate(rawW, rawH);
+        canvas.rotate(math.pi);
+      case 3:
+        canvas.translate(0.0, rawW);
+        canvas.rotate(-math.pi / 2.0);
+      default:
+        break;
+    }
+
+    canvas.drawImage(
       source,
-      srcRect,
-      dstRect,
+      Offset.zero,
       Paint()..filterQuality = FilterQuality.high,
     );
     final picture = recorder.endRecording();

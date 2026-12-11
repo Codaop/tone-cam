@@ -1,7 +1,9 @@
 import 'dart:io' show Directory, File;
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 import 'package:path_provider/path_provider.dart';
 import 'package:tonecam/models/captured_photo.dart';
+import 'package:tonecam/models/crop_preset.dart';
 import 'package:tonecam/services/preferences_service.dart';
 
 class CaptureStoreService {
@@ -27,8 +29,15 @@ class CaptureStoreService {
 
   Future<CapturedPhoto> saveCapturedBytes(
     Uint8List jpegBytes,
-    String recipeCode,
-  ) async {
+    String recipeCode, {
+    String? originalRecipeCode,
+    int rotationQuarterTurns = 0,
+    bool flipHorizontal = false,
+    CropPreset cropPreset = CropPreset.original,
+    Rect cropRect = kFullCropRect,
+    bool? whiteBorder,
+    bool? watermark,
+  }) async {
     final dir = await _ensureStoreDir();
     final now = DateTime.now();
     final id = '${now.microsecondsSinceEpoch}';
@@ -41,12 +50,28 @@ class CaptureStoreService {
       filePath: filePath,
       capturedAt: now,
       recipeCode: recipeCode,
+      originalRecipeCode: originalRecipeCode ?? recipeCode,
+      rotationQuarterTurns: normalizeQuarterTurns(rotationQuarterTurns),
+      flipHorizontal: flipHorizontal,
+      cropPreset: cropPreset,
+      cropRect: cropRect,
+      whiteBorder: whiteBorder,
+      watermark: watermark,
     );
 
     final list = loadCapturedPhotos();
     list.insert(0, entry);
     await _prefsService.saveCapturedPhotos(list);
     return entry;
+  }
+
+  Future<CapturedPhoto?> updateCapturedPhoto(CapturedPhoto updated) async {
+    final list = loadCapturedPhotos();
+    final index = list.indexWhere((item) => item.id == updated.id);
+    if (index < 0) return null;
+    list[index] = updated;
+    await _prefsService.saveCapturedPhotos(list);
+    return updated;
   }
 
   Future<void> deleteCapturedPhoto(String id) async {

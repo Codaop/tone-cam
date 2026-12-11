@@ -19,11 +19,34 @@ enum CropPreset {
 
   final String label;
   final double? aspectRatio;
+
+  static CropPreset fromName(String? raw) {
+    for (final preset in CropPreset.values) {
+      if (preset.name == raw) return preset;
+    }
+    return CropPreset.original;
+  }
 }
 
 enum CropHandle { topLeft, topRight, bottomLeft, bottomRight }
 
 const Rect kFullCropRect = Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
+
+int normalizeQuarterTurns(int turns) => ((turns % 4) + 4) % 4;
+
+Rect rotateNormalizedCropRect(Rect rect, int deltaQuarterTurns) {
+  final steps = normalizeQuarterTurns(deltaQuarterTurns);
+  var current = rect;
+  for (var i = 0; i < steps; i++) {
+    current = Rect.fromLTRB(
+      (1.0 - current.bottom).clamp(0.0, 1.0),
+      current.left.clamp(0.0, 1.0),
+      (1.0 - current.top).clamp(0.0, 1.0),
+      current.right.clamp(0.0, 1.0),
+    );
+  }
+  return current;
+}
 
 bool isNormalizedCropActive(Rect rect) {
   return rect.left > 0.001 ||
@@ -37,21 +60,24 @@ class CropResult {
   const CropResult({
     required this.preset,
     required this.normalizedRect,
+    this.rotationQuarterTurns = 0,
   });
 
   final CropPreset preset;
   final Rect normalizedRect;
+  final int rotationQuarterTurns;
 
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     return other is CropResult &&
         other.preset == preset &&
-        other.normalizedRect == normalizedRect;
+        other.normalizedRect == normalizedRect &&
+        other.rotationQuarterTurns == rotationQuarterTurns;
   }
 
   @override
-  int get hashCode => Object.hash(preset, normalizedRect);
+  int get hashCode => Object.hash(preset, normalizedRect, rotationQuarterTurns);
 }
 
 /// Menghitung kotak crop terbesar di tengah foto dalam koordinat ternormalisasi [0..1].

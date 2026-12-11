@@ -92,5 +92,45 @@ void main() {
       expect(resizedLocked.right, lessThanOrEqualTo(1.0001));
       expect(resizedLocked.bottom, lessThanOrEqualTo(1.0001));
     });
+
+    test('rotate helpers normalize turns and rotate crop rects accurately', () {
+      expect(CropPreset.fromName('fourFive'), CropPreset.fourFive);
+      expect(CropPreset.fromName('unknown'), CropPreset.original);
+
+      expect(normalizeQuarterTurns(-1), 3);
+      expect(normalizeQuarterTurns(4), 0);
+      expect(normalizeQuarterTurns(5), 1);
+
+      const box = Rect.fromLTRB(0.1, 0.2, 0.4, 0.7);
+      final rot90 = rotateNormalizedCropRect(box, 1);
+      expect(rot90.left, closeTo(0.3, 0.0001));
+      expect(rot90.top, closeTo(0.1, 0.0001));
+      expect(rot90.right, closeTo(0.8, 0.0001));
+      expect(rot90.bottom, closeTo(0.4, 0.0001));
+
+      final rot180 = rotateNormalizedCropRect(box, 2);
+      expect(rot180.left, closeTo(0.6, 0.0001));
+      expect(rot180.top, closeTo(0.3, 0.0001));
+      expect(rot180.right, closeTo(0.9, 0.0001));
+      expect(rot180.bottom, closeTo(0.8, 0.0001));
+
+      final roundTrip = rotateNormalizedCropRect(box, 4);
+      expect(roundTrip.left, closeTo(box.left, 0.0001));
+      expect(roundTrip.top, closeTo(box.top, 0.0001));
+      expect(roundTrip.right, closeTo(box.right, 0.0001));
+      expect(roundTrip.bottom, closeTo(box.bottom, 0.0001));
+
+      const r1 = CropResult(
+        preset: CropPreset.fourFive,
+        normalizedRect: box,
+        rotationQuarterTurns: 1,
+      );
+      const r2 = CropResult(
+        preset: CropPreset.fourFive,
+        normalizedRect: box,
+        rotationQuarterTurns: 3,
+      );
+      expect(r1 == r2, isFalse);
+    });
   });
 }

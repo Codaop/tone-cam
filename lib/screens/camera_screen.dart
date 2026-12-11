@@ -110,6 +110,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _reviewFlipHorizontal = false;
   Uint8List? _reviewRawBytes;
   ui.Image? _reviewDecodedImage;
+  Future<CapturedPhoto?>? _pendingCaptureSaveFuture;
 
   @override
   void initState() {
@@ -688,12 +689,18 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         flipHorizontal: isFrontCapture,
       );
 
+      final saveFuture = _saveCapturedPhotoInBackground(
+        rawBytes,
+        styleSnapshot,
+        flipHorizontal: isFrontCapture,
+      );
+      _pendingCaptureSaveFuture = saveFuture;
       unawaited(
-        _saveCapturedPhotoInBackground(
-          rawBytes,
-          styleSnapshot,
-          flipHorizontal: isFrontCapture,
-        ),
+        saveFuture.whenComplete(() {
+          if (identical(_pendingCaptureSaveFuture, saveFuture)) {
+            _pendingCaptureSaveFuture = null;
+          }
+        }),
       );
     } catch (_) {
       if (mounted) {
@@ -761,7 +768,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _saveCapturedPhotoInBackground(
+  Future<CapturedPhoto?> _saveCapturedPhotoInBackground(
     Uint8List rawBytes,
     StyleParams params, {
     required bool flipHorizontal,
@@ -778,10 +785,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       if (mounted) {
         setState(() => _latestPhoto = entry);
       }
+      return entry;
     } catch (_) {
       if (mounted) {
         _showTransientBadge('GAGAL MENYIMPAN FOTO');
       }
+      return null;
     }
   }
 
@@ -790,17 +799,36 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     StyleParams params, {
     bool flipHorizontal = false,
   }) async {
+    final pendingSave = _pendingCaptureSaveFuture;
     _dismissReview();
+
+    Uint8List effectiveBytes = bytes;
+    bool effectiveFlip = flipHorizontal;
+    CapturedPhoto? savedPhoto;
+
+    if (pendingSave != null) {
+      savedPhoto = await pendingSave;
+      if (savedPhoto != null) {
+        final file = File(savedPhoto.filePath);
+        if (file.existsSync()) {
+          effectiveBytes = await file.readAsBytes();
+          effectiveFlip = savedPhoto.flipHorizontal;
+        }
+      }
+    }
+    if (!mounted) return;
+
     final updatedParams = await Navigator.of(context).push<StyleParams>(
       MaterialPageRoute<StyleParams>(
         builder: (_) => EditorScreen(
           preferencesService: widget.preferencesService,
           captureStoreService: widget.captureStoreService,
+          capturedPhoto: savedPhoto,
           initialPreferences: _prefs.copyWith(lastStyleParams: params),
           initialSavedRecipes: _savedRecipes,
-          initialImageBytes: bytes,
+          initialImageBytes: effectiveBytes,
           initialStyleParams: params,
-          initialFlipHorizontal: flipHorizontal,
+          initialFlipHorizontal: effectiveFlip,
           showBackButton: true,
         ),
       ),
@@ -1454,14 +1482,20 @@ class _LatestThumbnailButton extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: hasFile
-            ? ColorFiltered(
-                colorFilter: ui.ColorFilter.matrix(
-                  buildMoodColorMatrix(thumbParams),
-                ),
-                child: Image.file(
-                  File(photo.filePath),
-                  fit: BoxFit.cover,
-                  cacheWidth: 160,
+            ? Transform.flip(
+                flipX: photo.flipHorizontal,
+                child: RotatedBox(
+                  quarterTurns: photo.rotationQuarterTurns,
+                  child: ColorFiltered(
+                    colorFilter: ui.ColorFilter.matrix(
+                      buildMoodColorMatrix(thumbParams),
+                    ),
+                    child: Image.file(
+                      File(photo.filePath),
+                      fit: BoxFit.cover,
+                      cacheWidth: 160,
+                    ),
+                  ),
                 ),
               )
             : const Icon(

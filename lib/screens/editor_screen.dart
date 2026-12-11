@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tonecam/models/app_preferences.dart';
+import 'package:tonecam/models/captured_photo.dart';
 import 'package:tonecam/models/crop_preset.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/saved_recipe.dart';
@@ -13,6 +14,7 @@ import 'package:tonecam/services/capture_store_service.dart';
 import 'package:tonecam/services/image_export_service.dart';
 import 'package:tonecam/services/image_loader_service.dart';
 import 'package:tonecam/services/preferences_service.dart';
+import 'package:tonecam/services/recipe_codec.dart';
 import 'package:tonecam/services/shader_service.dart';
 import 'package:tonecam/services/social_share_service.dart';
 import 'package:tonecam/theme/tonecam_theme.dart';
@@ -32,6 +34,7 @@ class EditorScreen extends StatefulWidget {
     required this.initialPreferences,
     required this.initialSavedRecipes,
     this.captureStoreService,
+    this.capturedPhoto,
     this.initialImageBytes,
     this.initialStyleParams,
     this.initialFlipHorizontal = false,
@@ -40,6 +43,7 @@ class EditorScreen extends StatefulWidget {
 
   final PreferencesService preferencesService;
   final CaptureStoreService? captureStoreService;
+  final CapturedPhoto? capturedPhoto;
   final AppPreferences initialPreferences;
   final List<SavedRecipe> initialSavedRecipes;
   final Uint8List? initialImageBytes;
@@ -60,12 +64,23 @@ class _EditorScreenState extends State<EditorScreen> {
   late AppPreferences _prefs;
   late List<SavedRecipe> _savedRecipes;
   late StyleParams _initialPhotoParams;
+  late int _rotationQuarterTurns;
   late bool _isFlippedHorizontal;
   late bool _whiteBorder;
   late bool _enableWatermark;
 
   CropPreset _cropPreset = CropPreset.original;
   Rect _cropRect = kFullCropRect;
+
+  CapturedPhoto? _activePhoto;
+  late StyleParams _entryStyleParams;
+  late int _entryRotationQuarterTurns;
+  late bool _entryFlipHorizontal;
+  late CropPreset _entryCropPreset;
+  late Rect _entryCropRect;
+  late bool _entryWhiteBorder;
+  late bool _entryWatermark;
+  bool _isSavingOnExit = false;
 
   ui.FragmentProgram? _program;
   ui.Image? _previewImage;
@@ -84,14 +99,112 @@ class _EditorScreenState extends State<EditorScreen> {
     super.initState();
     _prefs = widget.initialPreferences;
     _savedRecipes = List<SavedRecipe>.from(widget.initialSavedRecipes);
-    _initialPhotoParams = widget.initialStyleParams ?? _prefs.lastStyleParams;
-    _isFlippedHorizontal = widget.initialFlipHorizontal;
-    _whiteBorder = _prefs.enableWhiteBorder;
-    _enableWatermark = _prefs.enableWatermark;
-    _styleNotifier = ValueNotifier<StyleParams>(_initialPhotoParams);
+    _activePhoto = widget.capturedPhoto;
+
+    final photo = _activePhoto;
+    final StyleParams startingStyle;
+    if (photo != null) {
+      startingStyle = widget.initialStyleParams ??
+          RecipeCodec.tryDecode(photo.recipeCode) ??
+          _prefs.lastStyleParams;
+      _initialPhotoParams =
+          RecipeCodec.tryDecode(photo.effectiveOriginalRecipeCode) ??
+              startingStyle;
+      _rotationQuarterTurns = photo.rotationQuarterTurns;
+      _isFlippedHorizontal = photo.flipHorizontal;
+      _cropPreset = photo.cropPreset;
+      _cropRect = photo.cropRect;
+      _whiteBorder = photo.whiteBorder ?? _prefs.enableWhiteBorder;
+      _enableWatermark = photo.watermark ?? _prefs.enableWatermark;
+    } else {
+      startingStyle = widget.initialStyleParams ?? _prefs.lastStyleParams;
+      _initialPhotoParams = startingStyle;
+      _rotationQuarterTurns = 0;
+      _isFlippedHorizontal = widget.initialFlipHorizontal;
+      _whiteBorder = _prefs.enableWhiteBorder;
+      _enableWatermark = _prefs.enableWatermark;
+    }
+
+    _styleNotifier = ValueNotifier<StyleParams>(startingStyle);
+    _syncEntryBaseline();
     _initShader();
     if (widget.initialImageBytes != null) {
       _loadBytes(widget.initialImageBytes!);
+    }
+  }
+
+  void _syncEntryBaseline() {
+    _entryStyleParams = _styleNotifier.value;
+    _entryRotationQuarterTurns = _rotationQuarterTurns;
+    _entryFlipHorizontal = _isFlippedHorizontal;
+    _entryCropPreset = _cropPreset;
+    _entryCropRect = _cropRect;
+    _entryWhiteBorder = _whiteBorder;
+    _entryWatermark = _enableWatermark;
+  }
+
+  bool get _hasUnsavedChanges {
+    return _styleNotifier.value != _entryStyleParams ||
+        _rotationQuarterTurns != _entryRotationQuarterTurns ||
+        _isFlippedHorizontal != _entryFlipHorizontal ||
+        _cropPreset != _entryCropPreset ||
+        _cropRect != _entryCropRect ||
+        _whiteBorder != _entryWhiteBorder ||
+        _enableWatermark != _entryWatermark;
+  }
+
+  Future<void> _saveEditsIfModified() async {
+    final store = widget.captureStoreService;
+    if (!_hasUnsavedChanges || store == null) return;
+
+    final currentRecipe = RecipeCodec.encode(_styleNotifier.value);
+    final existing = _activePhoto;
+    if (existing != null) {
+      final updated = existing.copyWith(
+        recipeCode: currentRecipe,
+        originalRecipeCode: existing.effectiveOriginalRecipeCode,
+        rotationQuarterTurns: _rotationQuarterTurns,
+        flipHorizontal: _isFlippedHorizontal,
+        cropPreset: _cropPreset,
+        cropRect: _cropRect,
+        whiteBorder: _whiteBorder,
+        watermark: _enableWatermark,
+      );
+      final saved = await store.updateCapturedPhoto(updated);
+      if (saved != null) {
+        _activePhoto = saved;
+      }
+      _syncEntryBaseline();
+      return;
+    }
+
+    final bytes = _sourceBytes;
+    if (bytes == null) return;
+    final created = await store.saveCapturedBytes(
+      bytes,
+      currentRecipe,
+      originalRecipeCode: RecipeCodec.encode(_initialPhotoParams),
+      rotationQuarterTurns: _rotationQuarterTurns,
+      flipHorizontal: _isFlippedHorizontal,
+      cropPreset: _cropPreset,
+      cropRect: _cropRect,
+      whiteBorder: _whiteBorder,
+      watermark: _enableWatermark,
+    );
+    _activePhoto = created;
+    _syncEntryBaseline();
+  }
+
+  Future<void> _handleBackNavigation() async {
+    if (_isSavingOnExit) return;
+    _isSavingOnExit = true;
+    try {
+      await _saveEditsIfModified();
+    } catch (_) {
+      // Tetap kembali meski gagal menyimpan metadata ke disk.
+    }
+    if (mounted) {
+      Navigator.of(context).pop(_styleNotifier.value);
     }
   }
 
@@ -175,10 +288,13 @@ class _EditorScreenState extends State<EditorScreen> {
         _sourceBytes = bytes;
         _sourceWidth = exportDims.width.round();
         _sourceHeight = exportDims.height.round();
+        _activePhoto = null;
+        _rotationQuarterTurns = 0;
         _isFlippedHorizontal = false;
         _cropPreset = CropPreset.original;
         _cropRect = kFullCropRect;
         _initialPhotoParams = _styleNotifier.value;
+        _syncEntryBaseline();
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
     } catch (e) {
@@ -244,6 +360,7 @@ class _EditorScreenState extends State<EditorScreen> {
           flipHorizontal: _isFlippedHorizontal,
           initialPreset: _cropPreset,
           initialRect: _cropRect,
+          initialRotationQuarterTurns: _rotationQuarterTurns,
         ),
       ),
     );
@@ -251,6 +368,7 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _cropPreset = result.preset;
       _cropRect = result.normalizedRect;
+      _rotationQuarterTurns = normalizeQuarterTurns(result.rotationQuarterTurns);
     });
   }
 
@@ -327,14 +445,19 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
 
+    final rawW = _sourceWidth ?? image.width;
+    final rawH = _sourceHeight ?? image.height;
+    final orientedSourceW = _rotationQuarterTurns.isOdd ? rawH : rawW;
+    final orientedSourceH = _rotationQuarterTurns.isOdd ? rawW : rawH;
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: ToneCamTheme.surface,
       builder: (context) {
         return ExportSheet(
-          sourceWidth: _sourceWidth ?? image.width,
-          sourceHeight: _sourceHeight ?? image.height,
+          sourceWidth: orientedSourceW,
+          sourceHeight: orientedSourceH,
           initialOptions: ExportOptions(
             resolutionMode: _prefs.defaultExportMode,
             whiteBorder: _whiteBorder,
@@ -353,12 +476,14 @@ class _EditorScreenState extends State<EditorScreen> {
               enableWatermark: _enableWatermark,
             );
             await widget.preferencesService.savePreferences(_prefs);
+            await _saveEditsIfModified();
             try {
               final result = await ImageExportService.exportToGallery(
                 sourceBytes: bytes,
                 params: _styleNotifier.value,
                 options: fullOptions,
                 flipHorizontal: _isFlippedHorizontal,
+                rotationQuarterTurns: _rotationQuarterTurns,
               );
               if (mounted) {
                 _showMessage(
@@ -383,12 +508,14 @@ class _EditorScreenState extends State<EditorScreen> {
               enableWatermark: _enableWatermark,
             );
             await widget.preferencesService.savePreferences(_prefs);
+            await _saveEditsIfModified();
             try {
               final rendered = await ImageExportService.renderToJpegBytes(
                 sourceBytes: bytes,
                 params: _styleNotifier.value,
                 options: fullOptions,
                 flipHorizontal: _isFlippedHorizontal,
+                rotationQuarterTurns: _rotationQuarterTurns,
               );
               final status = await SocialShareService.shareImageBytes(
                 jpegBytes: rendered.jpegBytes,
@@ -422,7 +549,7 @@ class _EditorScreenState extends State<EditorScreen> {
       canPop: !widget.showBackButton,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && widget.showBackButton) {
-          Navigator.of(context).pop(_styleNotifier.value);
+          _handleBackNavigation();
         }
       },
       child: Scaffold(
@@ -466,7 +593,7 @@ class _EditorScreenState extends State<EditorScreen> {
           if (widget.showBackButton)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => Navigator.of(context).pop(_styleNotifier.value),
+              onTap: _handleBackNavigation,
               child: Container(
                 width: 36,
                 height: 36,
@@ -566,7 +693,8 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildUtilityBar() {
-    final isCropped = isNormalizedCropActive(_cropRect);
+    final isCropped =
+        isNormalizedCropActive(_cropRect) || _rotationQuarterTurns != 0;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: ValueListenableBuilder<StyleParams>(
@@ -681,8 +809,27 @@ class _EditorScreenState extends State<EditorScreen> {
       showOriginalNotifier: _showOriginalNotifier,
     );
 
+    final orientedWidth = _rotationQuarterTurns.isOdd
+        ? image.height.toDouble()
+        : image.width.toDouble();
+    final orientedHeight = _rotationQuarterTurns.isOdd
+        ? image.width.toDouble()
+        : image.height.toDouble();
     final croppedAspect =
-        (image.width * _cropRect.width) / (image.height * _cropRect.height);
+        (orientedWidth * _cropRect.width) / (orientedHeight * _cropRect.height);
+
+    Widget orientedCanvas = _rotationQuarterTurns == 0
+        ? shaderCanvas
+        : RotatedBox(
+            quarterTurns: _rotationQuarterTurns,
+            child: shaderCanvas,
+          );
+    if (_isFlippedHorizontal) {
+      orientedCanvas = Transform.flip(
+        flipX: true,
+        child: orientedCanvas,
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -749,12 +896,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                             top: -_cropRect.top * fullH,
                                             width: fullW,
                                             height: fullH,
-                                            child: _isFlippedHorizontal
-                                                ? Transform.flip(
-                                                    flipX: true,
-                                                    child: shaderCanvas,
-                                                  )
-                                                : shaderCanvas,
+                                            child: orientedCanvas,
                                           ),
                                         ],
                                       );

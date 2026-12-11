@@ -146,14 +146,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   Future<void> _openEditorWithBytes(
     Uint8List bytes,
-    StyleParams params,
-  ) async {
+    StyleParams params, {
+    CapturedPhoto? capturedPhoto,
+  }) async {
     final prefs = widget.preferencesService.loadPreferences();
     final updatedParams = await Navigator.of(context).push<StyleParams>(
       MaterialPageRoute<StyleParams>(
         builder: (_) => EditorScreen(
           preferencesService: widget.preferencesService,
           captureStoreService: widget.captureStoreService,
+          capturedPhoto: capturedPhoto,
           initialPreferences: prefs.copyWith(lastStyleParams: params),
           initialSavedRecipes: _savedRecipes,
           initialImageBytes: bytes,
@@ -179,7 +181,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final params =
         RecipeCodec.tryDecode(photo.recipeCode) ?? _currentStyleParams;
     if (!mounted) return;
-    await _openEditorWithBytes(bytes, params);
+    await _openEditorWithBytes(bytes, params, capturedPhoto: photo);
   }
 
   Future<void> _importFromDeviceGallery() async {
@@ -292,14 +294,20 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
-                                    ColorFiltered(
-                                      colorFilter: ui.ColorFilter.matrix(
-                                        buildMoodColorMatrix(tileParams),
-                                      ),
-                                      child: Image.file(
-                                        File(photo.filePath),
-                                        fit: BoxFit.cover,
-                                        cacheWidth: 420,
+                                    Transform.flip(
+                                      flipX: photo.flipHorizontal,
+                                      child: RotatedBox(
+                                        quarterTurns: photo.rotationQuarterTurns,
+                                        child: ColorFiltered(
+                                          colorFilter: ui.ColorFilter.matrix(
+                                            buildMoodColorMatrix(tileParams),
+                                          ),
+                                          child: Image.file(
+                                            File(photo.filePath),
+                                            fit: BoxFit.cover,
+                                            cacheWidth: 420,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                     if (isSelected)

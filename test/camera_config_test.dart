@@ -1,6 +1,8 @@
+import 'dart:ui' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tonecam/models/app_preferences.dart';
 import 'package:tonecam/models/captured_photo.dart';
+import 'package:tonecam/models/crop_preset.dart';
 import 'package:tonecam/models/export_options.dart';
 import 'package:tonecam/models/style_params.dart';
 import 'package:tonecam/services/camera_zoom_helper.dart';
@@ -116,15 +118,30 @@ void main() {
   });
 
   group('Camera models & preferences', () {
-    test('CapturedPhoto JSON round-trip preserves fields', () {
-      final photo = CapturedPhoto(
+    test('CapturedPhoto JSON round-trip preserves legacy and full edit fields', () {
+      final legacyPhoto = CapturedPhoto(
         id: '1700001',
         filePath:
             '/data/user/0/com.tonecam.tonecam/app_flutter/tonecam_gallery/tonecam_1.jpg',
         capturedAt: DateTime.utc(2026, 12, 10, 22, 0),
         recipeCode: 'DRM|T-20|C45|P90|G10',
       );
-      expect(CapturedPhoto.fromJson(photo.toJson()), photo);
+      expect(CapturedPhoto.fromJson(legacyPhoto.toJson()), legacyPhoto);
+      expect(legacyPhoto.effectiveOriginalRecipeCode, legacyPhoto.recipeCode);
+
+      final editedPhoto = legacyPhoto.copyWith(
+        recipeCode: 'GLD|T15|C25|P100|G5',
+        originalRecipeCode: legacyPhoto.recipeCode,
+        rotationQuarterTurns: 5,
+        flipHorizontal: true,
+        cropPreset: CropPreset.fourFive,
+        cropRect: const Rect.fromLTWH(0.1, 0.0, 0.8, 1.0),
+        whiteBorder: true,
+        watermark: false,
+      );
+      expect(editedPhoto.rotationQuarterTurns, 1);
+      final roundTripped = CapturedPhoto.fromJson(editedPhoto.toJson());
+      expect(roundTripped, editedPhoto);
     });
 
     test('AppPreferences defaults review to 3s and preserves shutter timer & border', () {

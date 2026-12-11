@@ -16,6 +16,7 @@ class CropEditorScreen extends StatefulWidget {
     required this.flipHorizontal,
     required this.initialPreset,
     required this.initialRect,
+    this.initialRotationQuarterTurns = 0,
   });
 
   final ui.Image image;
@@ -24,6 +25,7 @@ class CropEditorScreen extends StatefulWidget {
   final bool flipHorizontal;
   final CropPreset initialPreset;
   final Rect initialRect;
+  final int initialRotationQuarterTurns;
 
   @override
   State<CropEditorScreen> createState() => _CropEditorScreenState();
@@ -35,10 +37,21 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
 
   late CropPreset _preset;
   late Rect _rect;
+  late int _rotationQuarterTurns;
   CropHandle? _activeHandle;
   bool _isDraggingBox = false;
 
-  double get _imageAspect => widget.image.width / widget.image.height;
+  double get _orientedAspect {
+    return _rotationQuarterTurns.isOdd
+        ? widget.image.height / widget.image.width
+        : widget.image.width / widget.image.height;
+  }
+
+  int get _visualRotationTurns {
+    return widget.flipHorizontal
+        ? normalizeQuarterTurns(-_rotationQuarterTurns)
+        : _rotationQuarterTurns;
+  }
 
   @override
   void initState() {
@@ -46,6 +59,8 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
     _styleNotifier = ValueNotifier<StyleParams>(widget.styleParams);
     _preset = widget.initialPreset;
     _rect = widget.initialRect;
+    _rotationQuarterTurns =
+        normalizeQuarterTurns(widget.initialRotationQuarterTurns);
   }
 
   @override
@@ -63,11 +78,37 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
         _rect = kFullCropRect;
       } else if (preset != CropPreset.free) {
         _rect = computeCenteredCropRect(
-          imageAspect: _imageAspect,
+          imageAspect: _orientedAspect,
           preset: preset,
         );
       }
     });
+  }
+
+  void _rotate(int visualDeltaQuarterTurns) {
+    HapticFeedback.selectionClick();
+    final rawDelta = widget.flipHorizontal
+        ? -visualDeltaQuarterTurns
+        : visualDeltaQuarterTurns;
+    setState(() {
+      _rotationQuarterTurns =
+          normalizeQuarterTurns(_rotationQuarterTurns + rawDelta);
+      if (_preset == CropPreset.original) {
+        _rect = kFullCropRect;
+      } else if (_preset.aspectRatio != null) {
+        _rect = computeCenteredCropRect(
+          imageAspect: _orientedAspect,
+          preset: _preset,
+        );
+      } else {
+        _rect = rotateNormalizedCropRect(_rect, visualDeltaQuarterTurns);
+      }
+    });
+  }
+
+  void _resetRotation() {
+    if (_rotationQuarterTurns == 0) return;
+    _rotate(-_visualRotationTurns);
   }
 
   CropHandle? _hitTestCorner(Offset localPos, Size size) {
@@ -141,7 +182,7 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
           current: _rect,
           handle: _activeHandle!,
           normalizedDelta: nd,
-          imageAspect: _imageAspect,
+          imageAspect: _orientedAspect,
           lockedAspectRatio: _preset.aspectRatio,
         );
       });
@@ -165,6 +206,21 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
       styleNotifier: _styleNotifier,
       showOriginalNotifier: _showOriginalNotifier,
     );
+
+    Widget orientedCanvas = _rotationQuarterTurns == 0
+        ? shaderCanvas
+        : RotatedBox(
+            quarterTurns: _rotationQuarterTurns,
+            child: shaderCanvas,
+          );
+    if (widget.flipHorizontal) {
+      orientedCanvas = Transform.flip(
+        flipX: true,
+        child: orientedCanvas,
+      );
+    }
+
+    final angleDeg = _visualRotationTurns * 90;
 
     return Scaffold(
       backgroundColor: ToneCamTheme.background,
@@ -203,6 +259,7 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
                       CropResult(
                         preset: _preset,
                         normalizedRect: _rect,
+                        rotationQuarterTurns: _rotationQuarterTurns,
                       ),
                     ),
                     child: const Text(
@@ -222,7 +279,7 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                 child: Center(
                   child: AspectRatio(
-                    aspectRatio: _imageAspect,
+                    aspectRatio: _orientedAspect,
                     child: LayoutBuilder(
                       builder: (context, constraints) {
                         final size = Size(
@@ -240,13 +297,7 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                if (widget.flipHorizontal)
-                                  Transform.flip(
-                                    flipX: true,
-                                    child: shaderCanvas,
-                                  )
-                                else
-                                  shaderCanvas,
+                                orientedCanvas,
                                 CustomPaint(
                                   painter: _CropOverlayPainter(
                                     normalizedRect: _rect,
@@ -262,7 +313,55 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _RotateIconButton(
+                    icon: Icons.rotate_left_rounded,
+                    onTap: () => _rotate(-1),
+                  ),
+                  const SizedBox(width: 14),
+                  GestureDetector(
+                    onTap: _resetRotation,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _rotationQuarterTurns != 0
+                            ? ToneCamTheme.accent.withValues(alpha: 0.16)
+                            : ToneCamTheme.surface.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: _rotationQuarterTurns != 0
+                              ? ToneCamTheme.accent.withValues(alpha: 0.65)
+                              : Colors.white.withValues(alpha: 0.12),
+                        ),
+                      ),
+                      child: Text(
+                        '$angleDeg°',
+                        style: ToneCamTheme.tabularNumberStyle.copyWith(
+                          fontSize: 12,
+                          color: _rotationQuarterTurns != 0
+                              ? ToneCamTheme.accent
+                              : ToneCamTheme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  _RotateIconButton(
+                    icon: Icons.rotate_right_rounded,
+                    onTap: () => _rotate(1),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
             SizedBox(
               height: 44,
               child: ListView.separated(
@@ -311,6 +410,40 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
             ),
             const SizedBox(height: 18),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RotateIconButton extends StatelessWidget {
+  const _RotateIconButton({
+    required this.icon,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: ToneCamTheme.surface.withValues(alpha: 0.8),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.14),
+          ),
+        ),
+        child: Icon(
+          icon,
+          size: 21,
+          color: ToneCamTheme.textPrimary,
         ),
       ),
     );

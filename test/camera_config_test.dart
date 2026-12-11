@@ -39,15 +39,34 @@ void main() {
   });
 
   group('buildZoomStops', () {
-    test('builds ultrawide, 1x, 2x, 3x, 5x when minZoom < 0.85 and maxZoom >= 6', () {
+    test('builds ultrawide, 1x, 2x, 3x, 5x when >1 camera and maxZoom >= 6', () {
       final stops = buildZoomStops(
+        minZoom: 0.6,
+        maxZoom: 8.0,
+        backCameraCount: 2,
+        isFrontCamera: false,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['0.6x', '1x', '2x', '3x', '5x']);
+      expect(stops.first.zoomLevel, 0.6);
+    });
+
+    test('returns only wide + 1x on single lens supporting 0.5x/0.6x', () {
+      final stops06 = buildZoomStops(
         minZoom: 0.6,
         maxZoom: 8.0,
         backCameraCount: 1,
         isFrontCamera: false,
       );
-      expect(stops.map((s) => s.label).toList(), <String>['0.6x', '1x', '2x', '3x', '5x']);
-      expect(stops.first.zoomLevel, 0.6);
+      expect(stops06.map((s) => s.label).toList(), <String>['0.6x', '1x']);
+
+      final stops05Front = buildZoomStops(
+        minZoom: 0.5,
+        maxZoom: 2.0,
+        backCameraCount: 3,
+        frontCameraCount: 1,
+        isFrontCamera: true,
+      );
+      expect(stops05Front.map((s) => s.label).toList(), <String>['0.5x', '1x']);
     });
 
     test('uses extra physical back lenses when minZoom >= 0.85', () {
@@ -72,11 +91,24 @@ void main() {
       expect(stops.map((s) => s.label).toList(), <String>['1x', '2x']);
     });
 
-    test('returns 1x only for standard front camera', () {
+    test('supports multi-lens front camera when frontCameraCount > 1', () {
       final stops = buildZoomStops(
         minZoom: 1.0,
         maxZoom: 2.0,
         backCameraCount: 2,
+        frontCameraCount: 2,
+        isFrontCamera: true,
+      );
+      expect(stops.map((s) => s.label).toList(), <String>['0.6x', '1x', '2x']);
+      expect(stops.first.physicalBackIndex, 1);
+    });
+
+    test('returns 1x only for standard single front camera', () {
+      final stops = buildZoomStops(
+        minZoom: 1.0,
+        maxZoom: 2.0,
+        backCameraCount: 2,
+        frontCameraCount: 1,
         isFrontCamera: true,
       );
       expect(stops.map((s) => s.label).toList(), <String>['1x']);
@@ -95,10 +127,11 @@ void main() {
       expect(CapturedPhoto.fromJson(photo.toJson()), photo);
     });
 
-    test('AppPreferences defaults review to 3s and preserves shutter timer', () {
+    test('AppPreferences defaults review to 3s and preserves shutter timer & border', () {
       const defaults = AppPreferences();
       expect(defaults.reviewDurationMs, 3000);
       expect(defaults.shutterTimerSeconds, 0);
+      expect(defaults.enableWhiteBorder, isFalse);
       expect(defaults.enableWatermark, isTrue);
 
       for (final timerSec in <int>[0, 3, 10]) {
@@ -108,6 +141,7 @@ void main() {
           shutterTimerSeconds: timerSec,
           showGrid: true,
           autoApplyStyleOnCapture: true,
+          enableWhiteBorder: timerSec == 3,
           enableWatermark: timerSec != 10,
           defaultExportMode: ExportResolutionMode.fullResolution,
         );

@@ -269,7 +269,7 @@ class _CropEditorScreenState extends State<CropEditorScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 scrollDirection: Axis.horizontal,
                 itemCount: CropPreset.values.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (context, index) {
                   final preset = CropPreset.values[index];
                   final selected = _preset == preset;

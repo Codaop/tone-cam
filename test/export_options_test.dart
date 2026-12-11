@@ -1,3 +1,4 @@
+import 'dart:ui' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tonecam/models/export_options.dart';
 
@@ -68,6 +69,31 @@ void main() {
       expect(layout.photoTargetHeight, 1220);
       expect(bordered.watermark, isTrue);
       expect(bordered.copyWith(watermark: false).watermark, isFalse);
+    });
+
+    test('normalizedCropRect restricts source rect and output dimensions', () {
+      const croppedFull = ExportOptions(
+        resolutionMode: ExportResolutionMode.fullResolution,
+        normalizedCropRect: Rect.fromLTWH(0.25, 0.1, 0.5, 0.75),
+      );
+      final fullLayout = croppedFull.computeLayout(4000, 2000);
+      expect(fullLayout.needsPreCrop, isTrue);
+      expect(fullLayout.srcRect.left, 1000.0);
+      expect(fullLayout.srcRect.top, 200.0);
+      expect(fullLayout.srcRect.width, 2000.0);
+      expect(fullLayout.srcRect.height, 1500.0);
+      expect(fullLayout.outputWidth, 2000);
+      expect(fullLayout.outputHeight, 1500);
+
+      const croppedSocial = ExportOptions(
+        resolutionMode: ExportResolutionMode.socialSharp,
+        normalizedCropRect: Rect.fromLTWH(0.25, 0.1, 0.5, 0.75),
+        whiteBorder: true,
+      );
+      final socialLayout = croppedSocial.computeLayout(4000, 2000);
+      expect(socialLayout.outputWidth, 1080);
+      expect(socialLayout.outputHeight, 810);
+      expect(socialLayout.hasBackground, isTrue);
     });
   });
 }
